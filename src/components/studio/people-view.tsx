@@ -43,7 +43,7 @@ function Badge({ children, tone }: { children: string; tone?: "quiet" | "planned
 
 function Evidence(props: {
   claim: StoryClaim;
-  onOpenEvidence: (sceneId: string, quote: string) => void;
+  onOpenEvidence: (sceneId: string, quote: string, revisionId?: string) => void;
 }) {
   const evidence = Array.isArray(props.claim.evidence) ? props.claim.evidence : [];
   if (evidence.length === 0) return null;
@@ -54,7 +54,7 @@ function Evidence(props: {
           <button
             type="button"
             className="flex w-full items-start gap-1.5 rounded-sm bg-secondary/60 px-2 py-1 text-left text-xs hover:bg-secondary"
-            onClick={() => props.onOpenEvidence(item.scene_id, item.quote)}
+            onClick={() => props.onOpenEvidence(item.scene_id, item.quote, item.revision_id)}
           >
             <Quote className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
             <span className="font-serif italic">{item.quote}</span>
@@ -68,7 +68,7 @@ function Evidence(props: {
 function ClaimRow(props: {
   claim: StoryClaim;
   sceneTitle: string | null;
-  onOpenEvidence: (sceneId: string, quote: string) => void;
+  onOpenEvidence: (sceneId: string, quote: string, revisionId?: string) => void;
   onClaimAction: (id: string, action: "confirm" | "reject" | "reopen") => void;
 }) {
   const { claim, sceneTitle, onOpenEvidence, onClaimAction } = props;
@@ -88,7 +88,9 @@ function ClaimRow(props: {
                 : "quiet"
           }
         >
-          {TRUTH_LABEL[claim.truth_type] ?? claim.truth_type}
+          {claim.validity === "superseded" && claim.truth_type !== "rejected"
+            ? "Historical reading — scene changed"
+            : (TRUTH_LABEL[claim.truth_type] ?? claim.truth_type)}
         </Badge>
         {claim.validity === "needs_review" && <Badge>Worth another look</Badge>}
         {sceneTitle && <span className="text-xs text-muted-foreground">{sceneTitle}</span>}
@@ -101,7 +103,7 @@ function ClaimRow(props: {
       )}
       <Evidence claim={claim} onOpenEvidence={onOpenEvidence} />
       <div className="mt-2 flex flex-wrap gap-2">
-        {!claim.author_confirmed ? (
+        {!claim.author_confirmed && claim.validity === "current" ? (
           <>
             <Button variant="outline" size="sm" onClick={() => onClaimAction(claim.id, "confirm")}>
               That's right
@@ -130,22 +132,32 @@ export function PeopleView(props: {
   scenes: OutlineScene[];
   loading: boolean;
   onOpenScene: (sceneId: string) => void;
-  onOpenEvidence: (sceneId: string, quote: string) => void;
+  onOpenEvidence: (sceneId: string, quote: string, revisionId?: string) => void;
   onClaimAction: (id: string, action: "confirm" | "reject" | "reopen") => void;
   onSaveEntity: (
     id: string,
     fields: { identity: string | null; currentState: string | null; notes: string | null },
   ) => void;
 }) {
-  const { entities, claims, scenes, loading, onOpenScene, onOpenEvidence, onClaimAction, onSaveEntity } =
-    props;
+  const {
+    entities,
+    claims,
+    scenes,
+    loading,
+    onOpenScene,
+    onOpenEvidence,
+    onClaimAction,
+    onSaveEntity,
+  } = props;
 
   const characters = entities.filter((entity) => entity.kind === "character");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [upTo, setUpTo] = useState<string>("all");
-  const [draft, setDraft] = useState<{ identity: string; currentState: string; notes: string } | null>(
-    null,
-  );
+  const [draft, setDraft] = useState<{
+    identity: string;
+    currentState: string;
+    notes: string;
+  } | null>(null);
 
   const selected = characters.find((row) => row.id === selectedId) ?? characters[0] ?? null;
   const sceneTitle = (id: string | null) =>
@@ -156,8 +168,8 @@ export function PeopleView(props: {
   if (characters.length === 0) {
     return (
       <p className="max-w-prose text-sm text-muted-foreground">
-        No one here yet. Choose “Read the scenes” above, and the people in your draft appear with what
-        each of them knows at a chosen point in the story — not one timeless profile.
+        No one here yet. Choose “Read the scenes” above, and the people in your draft appear with
+        what each of them knows at a chosen point in the story — not one timeless profile.
       </p>
     );
   }
@@ -339,7 +351,9 @@ export function PeopleView(props: {
                     </div>
                   );
                 })}
-                {knowledge.some((claim) => !KNOWLEDGE_ORDER.includes(claim.knowledge_state ?? "")) && (
+                {knowledge.some(
+                  (claim) => !KNOWLEDGE_ORDER.includes(claim.knowledge_state ?? ""),
+                ) && (
                   <ul className="space-y-2">
                     {knowledge
                       .filter((claim) => !KNOWLEDGE_ORDER.includes(claim.knowledge_state ?? ""))

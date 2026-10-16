@@ -84,8 +84,12 @@ Local persistence does not mean local inference: author messages, adopted planni
 and selected conversation/manuscript excerpts are sent to OpenAI. `store: false`
 is a request setting, not a claim about all provider retention policies.
 
-The older manuscript AI actions still use `src/lib/ai.server.ts` and its
-`LOVABLE_API_KEY`. They are not migrated to the new provider or shared context yet.
+Manuscript Ask and on-demand scene reading now use the shared OpenAI structured-output
+provider when `OPENAI_API_KEY` is configured, with the older Lovable gateway as a
+fallback. Selection edits and the other older manuscript AI actions still use
+`src/lib/ai.server.ts` and its `LOVABLE_API_KEY`. See
+[the manuscript evidence loop](STORYMATIC_EVIDENCE_LOOP.md) for source snapshots,
+validation and current limits.
 Existing Story Space tables are also not synchronized with the new planning
 aggregate. Use the conversation’s developing-book view for this engine’s planning
 state; those older views retain their existing data and behavior.
@@ -94,7 +98,9 @@ state; those older views retain their existing data and behavior.
 
 The central product promise—learning from the book as it develops—is only partly
 implemented. This engine remembers adopted directions and consults selected prose.
-It does not yet extract and reconcile evidence after every manuscript edit.
+On-demand scene reading now captures evidence against an exact saved snapshot and
+marks an old reading historical when the scene changes. It does not yet reanalyse
+automatically or reconcile every dependent view after a manuscript edit.
 
 Private motives and future reveals are represented as secret planning items, and
 the collaborator prompt distinguishes private knowledge from permissible narration.
@@ -106,10 +112,11 @@ Retrieval currently ranks by word overlap: eight recent completed turns, up to f
 relevant older turns, and up to six scene excerpts. Excerpts are truncated and the
 AI is explicitly told coverage is partial. There is no semantic search, full-book
 continuity guarantee or automatic ingestion of every older Story Space record.
-Draft staleness checks cover engine planning versions, not edits made concurrently
-in the legacy manuscript editor. Large planning sets also need token budgeting.
+Selected manuscript excerpts are checked for staleness before the engine publishes
+a reply. Scene drafts still lack a complete narrative-time and disclosure review;
+large planning sets also need token budgeting.
 
-Next, connect manuscript revisions to evidence-backed observations; model who knows
+Next, reconcile evidence-backed observations across views; model who knows
 what and what the reader has seen at each scene; separate the planner’s complete
 knowledge from scene-writing context; and independently review proposed prose for
 leaks. Then unify the existing planning views around that shared state.

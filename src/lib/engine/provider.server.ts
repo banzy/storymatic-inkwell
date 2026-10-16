@@ -38,11 +38,16 @@ export const REPLY_JSON_SCHEMA = object({
 
 export type EngineGenerator = (system: string, input: string) => Promise<EngineReply>;
 
-export const generateEngineReply: EngineGenerator = async (system, input) => {
+export async function generateStructuredResponse(options: {
+  system: string;
+  input: string;
+  schemaName: string;
+  schema: Record<string, unknown>;
+}): Promise<unknown> {
   const key = process.env["OPENAI_API_KEY"];
   if (!key)
     throw new Error(
-      "Set OPENAI_API_KEY on the application server to connect Storymatic. Your message has been saved.",
+      "Set OPENAI_API_KEY on the application server to connect Storymatic. Your writing is saved.",
     );
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
@@ -51,15 +56,15 @@ export const generateEngineReply: EngineGenerator = async (system, input) => {
     body: JSON.stringify({
       model: process.env["STORYMATIC_MODEL"] || "gpt-6-astra",
       store: false,
-      instructions: system,
-      input,
+      instructions: options.system,
+      input: options.input,
       max_output_tokens: 12000,
       text: {
         format: {
           type: "json_schema",
-          name: "storymatic_collaboration",
+          name: options.schemaName,
           strict: true,
-          schema: REPLY_JSON_SCHEMA,
+          schema: options.schema,
         },
       },
     }),
@@ -67,13 +72,13 @@ export const generateEngineReply: EngineGenerator = async (system, input) => {
   if (!response.ok) {
     // Never expose response bodies, credentials or manuscript context in errors.
     if (response.status === 401)
-      throw new Error("The OpenAI key was not accepted. Your message has been saved.");
+      throw new Error("The OpenAI key was not accepted. Your writing is saved.");
     if (response.status === 429)
       throw new Error(
         "OpenAI is busy or this account has reached its usage limit. Your message has been saved; retry later.",
       );
     throw new Error(
-      `Writing assistance could not complete the request (${response.status}). Your message has been saved.`,
+      `Writing assistance could not complete the request (${response.status}). Your writing is saved.`,
     );
   }
   const payload = (await response.json()) as {
@@ -81,7 +86,7 @@ export const generateEngineReply: EngineGenerator = async (system, input) => {
     output?: { type?: string; content?: { type?: string; text?: string }[] }[];
   };
   if (payload.status !== "completed")
-    throw new Error("The response did not finish. Your message is saved; try a smaller request.");
+    throw new Error("The response did not finish. Your writing is saved; try a smaller request.");
   const text = (payload.output ?? [])
     .filter((part) => part.type === "message")
     .flatMap((part) => part.content ?? [])
@@ -89,8 +94,16 @@ export const generateEngineReply: EngineGenerator = async (system, input) => {
     .map((part) => part.text ?? "")
     .join("");
   if (!text)
-    throw new Error(
-      "The writing assistant returned no usable response. Your message has been saved.",
-    );
-  return engineReplySchema.parse(JSON.parse(text));
-};
+    throw new Error("The writing assistant returned no usable response. Your writing is saved.");
+  return JSON.parse(text) as unknown;
+}
+
+export const generateEngineReply: EngineGenerator = async (system, input) =>
+  engineReplySchema.parse(
+    await generateStructuredResponse({
+      system,
+      input,
+      schemaName: "storymatic_collaboration",
+      schema: REPLY_JSON_SCHEMA,
+    }),
+  );

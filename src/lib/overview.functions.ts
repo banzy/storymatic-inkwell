@@ -50,6 +50,7 @@ export const getStoryOverview = createServerFn({ method: "GET" })
           .from("scene_revisions")
           .select("scene_id, word_count, created_at")
           .eq("project_id", projectId)
+          .neq("source", "analysis")
           .order("created_at", { ascending: false })
           .limit(24),
         db

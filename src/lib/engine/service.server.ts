@@ -9,6 +9,8 @@ import {
 import { COLLABORATOR_PROMPT, conversationContext, relevance } from "./context";
 import { EngineStore, PROCESSING_TIMEOUT_MS } from "./store.server";
 import { generateEngineReply, type EngineGenerator } from "./provider.server";
+import { EvidenceStore } from "../evidence/store.server";
+import { compactReadings } from "../evidence/context";
 import { countWords, textToDoc } from "../prose";
 
 function assertIdle(state: EngineState) {
@@ -37,43 +39,29 @@ export class CollaborationEngine {
     if (!attemptId) return state;
     try {
       const project = await this.store.project(projectId);
-      const scenes = await this.store.database
-        .collection("scenes")
-        .find(
-          { project_id: projectId, deleted_at: null },
-          { projection: { _id: 0, id: 1, title: 1, plain_text: 1, chapter_id: 1, position: 1 } },
-        )
-        .toArray();
-      const selected = scenes
-        .map((scene) => ({
-          scene,
-          score: relevance(`${scene["title"]} ${scene["plain_text"]}`, message),
-        }))
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 6)
-        .map(({ scene }) => ({
-          id: scene["id"],
-          title: scene["title"],
-          chapterId: scene["chapter_id"],
-          position: scene["position"],
-          excerpt: String(scene["plain_text"] ?? "").slice(0, 4000),
-        }));
+      const evidence = new EvidenceStore(this.store.database);
+      const pack = await evidence.context(projectId, message);
       const reply = engineReplySchema.parse(
         await this.generate(
           COLLABORATOR_PROMPT,
           JSON.stringify({
             project,
             ...conversationContext(state, message),
-            manuscriptCoverage: {
-              totalScenes: scenes.length,
-              selectedScenes: selected.length,
-              complete: false,
-            },
-            manuscriptExcerpts: selected,
+            manuscriptCoverage: pack.coverage,
+            manuscriptExcerpts: pack.passages.map((passage) => ({
+              sceneId: passage.sceneId,
+              title: passage.title,
+              excerpt: passage.excerpt,
+              readings: compactReadings(passage.claims),
+            })),
             currentAuthorMessage: message,
           }),
         ),
       );
+      if (!(await evidence.stillCurrent(projectId, pack.passages)))
+        throw new Error(
+          "The manuscript changed while Storymatic was responding. Retry to use the latest text.",
+        );
       const targeted = reply.proposals
         .filter((proposal) => proposal.targetId)
         .map((proposal) => proposal.targetId);

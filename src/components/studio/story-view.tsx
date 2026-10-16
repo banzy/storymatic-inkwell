@@ -57,13 +57,11 @@ function TruthBadge({ claim }: { claim: StoryClaim }) {
 function ClaimCard(props: {
   claim: StoryClaim;
   sceneTitle: string | null;
-  onOpenEvidence: (sceneId: string, quote: string) => void;
+  onOpenEvidence: (sceneId: string, quote: string, revisionId?: string) => void;
   onAction: (id: string, action: "confirm" | "reject" | "reopen") => void;
 }) {
   const { claim, sceneTitle, onOpenEvidence, onAction } = props;
-  const evidence = Array.isArray(claim.evidence)
-    ? (claim.evidence as { scene_id: string; quote: string }[])
-    : [];
+  const evidence = Array.isArray(claim.evidence) ? claim.evidence : [];
   const settled = claim.author_confirmed;
   return (
     <article
@@ -72,7 +70,16 @@ function ClaimCard(props: {
       }`}
     >
       <div className="flex flex-wrap items-center gap-1.5">
-        <TruthBadge claim={claim} />
+        {claim.validity === "superseded" && claim.truth_type !== "rejected" ? (
+          <span className="text-xs text-muted-foreground">Historical reading — scene changed</span>
+        ) : claim.validity === "needs_review" ? (
+          <span className="text-xs text-muted-foreground">Needs another look</span>
+        ) : (
+          <TruthBadge claim={claim} />
+        )}
+        {claim.author_confirmed && claim.truth_type !== "rejected" && (
+          <span className="text-xs text-muted-foreground">Confirmed by you</span>
+        )}
         <span className="text-xs text-muted-foreground">
           {BASIS_LABEL[claim.basis] ?? claim.basis}
         </span>
@@ -98,17 +105,20 @@ function ClaimCard(props: {
               <button
                 type="button"
                 className="flex w-full items-start gap-1.5 rounded-sm bg-secondary px-2 py-1.5 text-left text-xs hover:bg-accent"
-                onClick={() => onOpenEvidence(item.scene_id, item.quote)}
+                onClick={() => onOpenEvidence(item.scene_id, item.quote, item.revision_id)}
               >
                 <Quote className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-                <span className="font-serif">“{item.quote}”</span>
+                <span>
+                  <span className="font-serif">“{item.quote}”</span>
+                  {item.revision_id && <span className="mt-1 block">Inspect saved source</span>}
+                </span>
               </button>
             </li>
           ))}
         </ul>
       )}
       <div className="mt-2.5 flex flex-wrap gap-2">
-        {!settled && (
+        {!settled && claim.validity === "current" && (
           <>
             <Button variant="outline" size="sm" onClick={() => onAction(claim.id, "confirm")}>
               That's right
@@ -138,7 +148,7 @@ export function StoryView(props: {
   sceneTitle: string | null;
   message: string | null;
   onAnalyse: () => void;
-  onOpenEvidence: (sceneId: string, quote: string) => void;
+  onOpenEvidence: (sceneId: string, quote: string, revisionId?: string) => void;
   onClaimAction: (id: string, action: "confirm" | "reject" | "reopen") => void;
 }) {
   const {
@@ -161,7 +171,8 @@ export function StoryView(props: {
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        What your manuscript establishes so far. Nothing here becomes fact until you say so.
+        Readings from your manuscript, with their supporting passages. Confirmation records your
+        agreement; interpretations keep their labels.
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -222,7 +233,7 @@ export function StoryView(props: {
       {worldClaims.length > 0 && (
         <section className="border-t border-border pt-4">
           <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            What the draft establishes
+            Readings and supporting passages
           </h3>
           <div className="mt-2 space-y-2">
             {worldClaims.map((claim) => (
@@ -248,7 +259,7 @@ export function CharactersView(props: {
   loading: boolean;
   storyPosition: number | null;
   sceneTitle: string | null;
-  onOpenEvidence: (sceneId: string, quote: string) => void;
+  onOpenEvidence: (sceneId: string, quote: string, revisionId?: string) => void;
   onClaimAction: (id: string, action: "confirm" | "reject" | "reopen") => void;
   onSaveEntity: (
     id: string,
@@ -271,17 +282,19 @@ export function CharactersView(props: {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [upToHere, setUpToHere] = useState(true);
   const selected = characters.find((row) => row.id === selectedId) ?? characters[0] ?? null;
-  const [draft, setDraft] = useState<{ identity: string; currentState: string; notes: string } | null>(
-    null,
-  );
+  const [draft, setDraft] = useState<{
+    identity: string;
+    currentState: string;
+    notes: string;
+  } | null>(null);
 
   if (loading) return <p className="text-sm text-muted-foreground">Loading…</p>;
 
   if (characters.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        No people yet. When Storymatic reads a scene, the characters it finds appear here — with what
-        each of them knows at a chosen point in the story, rather than one timeless profile.
+        No people yet. When Storymatic reads a scene, the characters it finds appear here — with
+        what each of them knows at a chosen point in the story, rather than one timeless profile.
       </p>
     );
   }

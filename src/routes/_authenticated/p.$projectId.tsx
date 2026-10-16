@@ -29,6 +29,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { OutlineSidebar, type OutlineActions } from "@/components/studio/outline-sidebar";
+import { EvidenceDialog, type EvidenceRequest } from "@/components/studio/evidence-dialog";
 import { ProjectShell } from "@/components/studio/project-shell";
 import {
   ContextPanel,
@@ -348,6 +349,7 @@ function Workspace() {
   const [proposalLoading, setProposalLoading] = useState(false);
   const [proposalError, setProposalError] = useState<string | null>(null);
   const [proposalStale, setProposalStale] = useState(false);
+  const [evidenceRequest, setEvidenceRequest] = useState<EvidenceRequest | null>(null);
   const [askTurns, setAskTurns] = useState<AskTurn[]>([]);
   const [askScope, setAskScope] = useState<AskScope>("scene");
   const [askLoading, setAskLoading] = useState(false);
@@ -914,6 +916,7 @@ function Workspace() {
     sceneId: activeSceneId,
     serverPlainText: scene.data?.plain_text ?? "",
     onSaved: () => {
+      void queryClient.invalidateQueries({ queryKey: ["story-model", projectId] });
       void queryClient.invalidateQueries({ queryKey: ["workspace", projectId] });
       void queryClient.invalidateQueries({ queryKey: ["revisions", activeSceneId] });
     },
@@ -1016,7 +1019,12 @@ function Workspace() {
     URL.revokeObjectURL(url);
   };
 
-  const openEvidence = async (sceneId: string, quote: string) => {
+  const openEvidence = async (sceneId: string, quote: string, revisionId?: string) => {
+    if (revisionId) {
+      if (!(await autosave.flush())) return;
+      setEvidenceRequest({ projectId, sceneId, quote, revisionId });
+      return;
+    }
     if (sceneId === activeSceneId) {
       highlight(quote);
       return;
@@ -1168,6 +1176,10 @@ function Workspace() {
     setAskTurns((turns) => [...turns, { role: "user", text: question, scope: scopeUsed }]);
     setAskLoading(true);
     try {
+      if (!(await autosave.flush())) {
+        setAskTurns((turns) => [...turns, { role: "error", text: "Save the scene before asking about it." }]);
+        return;
+      }
       const result = await askFn({
         data: {
           projectId,
@@ -1659,9 +1671,9 @@ function Workspace() {
                 await runMoveReview(sceneId, title);
               });
             }}
-            onOpenEvidence={(sceneId, quote) => {
+            onOpenEvidence={(sceneId, quote, revisionId?: string) => {
               setStoryOpen(false);
-              void openEvidence(sceneId, quote);
+              void openEvidence(sceneId, quote, revisionId);
             }}
             emptyDraft={!hasWriting}
             headerAction={
@@ -1846,9 +1858,9 @@ function Workspace() {
                     setStoryOpen(false);
                     void goToScene(sceneId);
                   }}
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                 />
               ) : storyTab === "people" ? (
@@ -1856,19 +1868,19 @@ function Workspace() {
                 <PeopleView
                   entities={storyModel.data?.entities ?? []}
                   claims={storyModel.data?.claims ?? []}
-                  scenes={outline.data?.scenes ?? []}
+                  scenes={(outline.data?.scenes ?? []).map((scene) => ({ ...scene, position: storyModel.data?.scenePositions[scene.id] ?? scene.position })).sort((a, b) => a.position - b.position)}
                   loading={storyModel.isLoading}
                   onOpenScene={(sceneId) => {
                     setStoryOpen(false);
                     void goToScene(sceneId);
                   }}
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                   onClaimAction={(id, action) =>
                     mutate.mutate(async () => {
-                      await claimJudgementFn({ data: { id, action } });
+                      await claimJudgementFn({ data: { projectId, id, action } });
                       await queryClient.invalidateQueries({ queryKey: ["story-model", projectId] });
                     })
                   }
@@ -1895,13 +1907,13 @@ function Workspace() {
                   }
                   onClaimAction={(id, action) =>
                     mutate.mutate(async () => {
-                      await claimJudgementFn({ data: { id, action } });
+                      await claimJudgementFn({ data: { projectId, id, action } });
                       await queryClient.invalidateQueries({ queryKey: ["story-model", projectId] });
                     })
                   }
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                 />
               ) : storyTab === "research" ? (
@@ -1951,9 +1963,9 @@ function Workspace() {
                     setStoryOpen(false);
                     void goToScene(sceneId);
                   }}
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                 />
               ) : storyTab === "questions" ? (
@@ -1986,7 +1998,7 @@ function Workspace() {
                   }
                   onClaimAction={(id, action) =>
                     mutate.mutate(async () => {
-                      await claimJudgementFn({ data: { id, action } });
+                      await claimJudgementFn({ data: { projectId, id, action } });
                       await refreshQuestions();
                       await queryClient.invalidateQueries({
                         queryKey: ["story-model", projectId],
@@ -1997,9 +2009,9 @@ function Workspace() {
                     setStoryOpen(false);
                     void goToScene(sceneId);
                   }}
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                 />
               ) : storyTab === "plot" ? (
@@ -2046,9 +2058,9 @@ function Workspace() {
                     setStoryOpen(false);
                     void goToScene(sceneId);
                   }}
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                 />
               ) : storyTab === "promises" ? (
@@ -2084,9 +2096,9 @@ function Workspace() {
                     setStoryOpen(false);
                     void goToScene(sceneId);
                   }}
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                 />
               ) : extras.isLoading ? (
@@ -2144,9 +2156,9 @@ function Workspace() {
                       await refreshExtras();
                     })
                   }
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                 />
               ) : (
@@ -2163,9 +2175,9 @@ function Workspace() {
                     setStoryOpen(false);
                     void goToScene(sceneId);
                   }}
-                  onOpenEvidence={(sceneId, quote) => {
+                  onOpenEvidence={(sceneId, quote, revisionId?: string) => {
                     setStoryOpen(false);
-                    void openEvidence(sceneId, quote);
+                    void openEvidence(sceneId, quote, revisionId);
                   }}
                 />
               )
@@ -2189,6 +2201,8 @@ function Workspace() {
       />
 
 
+      <EvidenceDialog request={evidenceRequest} onClose={() => setEvidenceRequest(null)}
+        onOpenScene={(sceneId, quote) => void openEvidence(sceneId, quote)} />
       {panelView && !focusMode && (
         <ContextPanel
           view={panelView}
@@ -2251,7 +2265,7 @@ function Workspace() {
           onObservationStatus={(id, status) =>
             mutate.mutate(() => observationStatusFn({ data: { id, status } }))
           }
-          onOpenEvidence={(sceneId, quote) => void openEvidence(sceneId, quote)}
+          onOpenEvidence={(sceneId, quote, revisionId?: string) => void openEvidence(sceneId, quote, revisionId)}
           onRestoreRevision={(revisionId) =>
             mutate.mutate(async () => {
               if (!(await autosave.flush())) return;
@@ -2277,7 +2291,7 @@ function Workspace() {
               hasSelection={Boolean(selectionText.trim())}
               onScopeChange={setAskScope}
               onAsk={(question) => void runAsk(question)}
-              onOpenSource={(sceneId, quote) => void openEvidence(sceneId, quote)}
+              onOpenSource={(sceneId, quote, revisionId?: string) => void openEvidence(sceneId, quote, revisionId)}
             />
           }
           storySlot={
@@ -2291,10 +2305,10 @@ function Workspace() {
               sceneTitle={activeScene?.title ?? null}
               message={analysisMessage}
               onAnalyse={() => void runSceneAnalysis()}
-              onOpenEvidence={(sceneId, quote) => void openEvidence(sceneId, quote)}
+              onOpenEvidence={(sceneId, quote, revisionId?: string) => void openEvidence(sceneId, quote, revisionId)}
               onClaimAction={(id, action) =>
                 mutate.mutate(async () => {
-                  await claimJudgementFn({ data: { id, action } });
+                  await claimJudgementFn({ data: { projectId, id, action } });
                   await queryClient.invalidateQueries({ queryKey: ["story-model", projectId] });
                 })
               }
@@ -2306,12 +2320,12 @@ function Workspace() {
               claims={storyModel.data?.claims ?? []}
               sceneTitles={sceneTitles}
               loading={storyModel.isLoading}
-              storyPosition={activeScene?.position ?? null}
+              storyPosition={activeSceneId ? (storyModel.data?.scenePositions[activeSceneId] ?? null) : null}
               sceneTitle={activeScene?.title ?? null}
-              onOpenEvidence={(sceneId, quote) => void openEvidence(sceneId, quote)}
+              onOpenEvidence={(sceneId, quote, revisionId?: string) => void openEvidence(sceneId, quote, revisionId)}
               onClaimAction={(id, action) =>
                 mutate.mutate(async () => {
-                  await claimJudgementFn({ data: { id, action } });
+                  await claimJudgementFn({ data: { projectId, id, action } });
                   await queryClient.invalidateQueries({ queryKey: ["story-model", projectId] });
                 })
               }

@@ -310,6 +310,7 @@ export const saveScene = createServerFn({ method: "POST" })
         .from("scene_revisions")
         .select("id, plain_text, created_at")
         .eq("scene_id", data.sceneId)
+        .neq("source", "analysis")
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -648,6 +649,7 @@ export const listRevisions = createServerFn({ method: "GET" })
       .from("scene_revisions")
       .select("id, created_at, word_count, source, label, plain_text")
       .eq("scene_id", data.sceneId)
+      .neq("source", "analysis")
       .order("created_at", { ascending: false })
       .limit(40);
     if (error) throw new Error(error.message);

@@ -209,7 +209,13 @@ class MongoQuery<Row extends object, Mode extends QueryMode = "many"> implements
 
       if (this.operation === "update") {
         await collection.updateMany(this.filters, {
-          $set: { ...this.payload, updated_at: new Date().toISOString() },
+          $set: {
+            ...this.payload,
+            ...(this.table === "scenes" && this.payload && "plain_text" in this.payload
+              ? { content_version: randomUUID() }
+              : {}),
+            updated_at: new Date().toISOString(),
+          },
         });
       }
 

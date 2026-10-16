@@ -1,5 +1,12 @@
 # Storymatic — creative partnership action plan
 
+> Current roadmap: the [16 October master plan](STORYMATIC_MASTER_PLAN.md) and
+> [implementation backlog](STORYMATIC_IMPLEMENTATION_BACKLOG.md) incorporate the
+> author's expanded ghostwriter direction, progressive discovery, complete working
+> drafts, controlled disclosure, and fundamental story revision. They supersede this
+> document's priorities and deferred scope. This September plan remains historical
+> context; implementation status belongs in the engine/evidence guides.
+
 Date: 24 September 2026  
 Status: Accepted direction; first engine increment implemented.
 Basis: The author's conversations in this task and inspection of the current repository.

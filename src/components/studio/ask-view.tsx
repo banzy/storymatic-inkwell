@@ -12,7 +12,7 @@ export type AskTurn =
       role: "assistant";
       text: string;
       basis: string;
-      sources: { sceneId: string; quote: string }[];
+      sources: { sceneId: string; quote: string; revisionId?: string }[];
     }
   | { role: "error"; text: string };
 
@@ -36,7 +36,7 @@ export function AskView(props: {
   hasSelection: boolean;
   onScopeChange: (scope: AskScope) => void;
   onAsk: (question: string) => void;
-  onOpenSource: (sceneId: string, quote: string) => void;
+  onOpenSource: (sceneId: string, quote: string, revisionId?: string) => void;
 }) {
   const { turns, loading, scope, hasSelection, onScopeChange, onAsk, onOpenSource } = props;
   const [question, setQuestion] = useState("");
@@ -116,7 +116,9 @@ export function AskView(props: {
                       <button
                         type="button"
                         className="flex w-full items-start gap-1.5 rounded-sm bg-secondary px-2 py-1.5 text-left text-xs hover:bg-accent"
-                        onClick={() => onOpenSource(source.sceneId, source.quote)}
+                        onClick={() =>
+                          onOpenSource(source.sceneId, source.quote, source.revisionId)
+                        }
                       >
                         <Quote className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
                         <span className="font-serif">“{source.quote}”</span>
