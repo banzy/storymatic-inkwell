@@ -409,12 +409,22 @@ export class EvidenceStore {
     if (!snapshot || !quote || !String(snapshot["plain_text"]).includes(quote))
       throw new Error("This source could not be verified.");
     const scene = (await this.scenes(projectId)).find((row) => row.id === sceneId);
+    const reading = await this.database.collection<Reading>("scene_readings").findOne({
+      _id: revisionId,
+      project_id: projectId,
+      scene_id: sceneId,
+    });
     return {
       text: String(snapshot["plain_text"]),
       quote,
       revisionId,
       createdAt: String(snapshot["created_at"]),
-      current: Boolean(scene && scene.plain_text === snapshot["plain_text"]),
+      current: Boolean(
+        scene &&
+        (reading
+          ? reading.status === "complete" && this.current(scene, reading)
+          : scene.plain_text === snapshot["plain_text"]),
+      ),
       title: scene?.title ?? "Earlier scene",
     };
   }

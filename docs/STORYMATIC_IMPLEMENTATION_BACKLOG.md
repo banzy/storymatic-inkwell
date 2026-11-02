@@ -1,12 +1,12 @@
 # Storymatic implementation backlog
 
 Date: 16 October 2026  
-Status: Planned; none of these tasks is marked complete by this document.  
+Status: T01 local baseline and T02 reference fixtures recorded 31 October 2026; remaining tasks planned.
 Product and architecture contract: [Master plan](STORYMATIC_MASTER_PLAN.md).
 
 This backlog is ordered by prerequisites. Each task should produce a reviewable behavior or foundation with a clear verification result. Suggested file locations are responsibility boundaries; use an existing module when it already fits. Do not create empty abstractions or move unrelated code merely to match a directory diagram.
 
-The inspected working tree already contains uncommitted manuscript-evidence work. Record and preserve it before editing. The legacy roadmap and current source describe useful starting points, not proof that the tasks below are complete.
+The manuscript-evidence work is committed in the starting revision. The [31 October baseline](STORYMATIC_BASELINE_2026-10-31.md) records actual checks and a local bug fix. The legacy roadmap and current source describe useful starting points, not proof that later tasks are complete.
 
 ## Execution rules
 
@@ -26,6 +26,8 @@ No task grants authority to publish, send messages, or deploy externally. The cu
 
 Dependencies: none
 
+Status: Local baseline complete; live model and hosted deployment remain unverified as recorded in the baseline report.
+
 - Inspect current diffs and classify existing work; preserve unrelated changes.
 - Run current typecheck, deterministic tests, production build, and isolated Mongo integration tests when the local test database is available.
 - Exercise conversation, proposal adoption/undo, scene adoption, direct edit, source inspection, and recovery in the browser.
@@ -36,6 +38,8 @@ Dependencies: none
 ### T02 — Build the reference story and evaluation fixtures
 
 Dependencies: T01
+
+Status: Synthetic inputs, separated expectations and evaluation methods prepared in `tests/fixtures/storymatic/`; model and human runs remain future evaluation work.
 
 - Create synthetic raw input with one secret, false belief, genuine kindness before betrayal, competing endings, subplot, and intentional ambiguity.
 - Define expected author intentions, allowed inventions, required source passages, scene order, and prohibited disclosures.

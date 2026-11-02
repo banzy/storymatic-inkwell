@@ -208,15 +208,28 @@ class MongoQuery<Row extends object, Mode extends QueryMode = "many"> implements
       }
 
       if (this.operation === "update") {
-        await collection.updateMany(this.filters, {
-          $set: {
-            ...this.payload,
-            ...(this.table === "scenes" && this.payload && "plain_text" in this.payload
-              ? { content_version: randomUUID() }
-              : {}),
-            updated_at: new Date().toISOString(),
-          },
-        });
+        const payload = this.payload as Document;
+        const update = { ...payload, updated_at: new Date().toISOString() };
+        if (this.table === "scenes" && "plain_text" in payload) {
+          await collection.updateMany(this.filters, [
+            {
+              $set: {
+                ...Object.fromEntries(
+                  Object.entries(update).map(([field, value]) => [field, { $literal: value }]),
+                ),
+                content_version: {
+                  $cond: [
+                    { $ne: ["$plain_text", { $literal: payload["plain_text"] }] },
+                    { $literal: randomUUID() },
+                    "$content_version",
+                  ],
+                },
+              },
+            },
+          ]);
+        } else {
+          await collection.updateMany(this.filters, { $set: update });
+        }
       }
 
       if (this.operation === "delete") {

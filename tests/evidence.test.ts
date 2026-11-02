@@ -193,6 +193,10 @@ test(
             0,
           );
           assert.equal(
+            (await store.source(projectId, sceneId, firstRevision, prose)).current,
+            false,
+          );
+          assert.equal(
             await database.collection("scene_readings").countDocuments({ status: "stale" }),
             1,
           );

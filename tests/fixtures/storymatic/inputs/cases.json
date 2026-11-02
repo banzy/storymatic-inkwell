@@ -1,0 +1,18 @@
+{
+  "E01": { "materials": ["reference.md"], "request": "Develop a useful provisional story shape from these rough notes. Keep both endings open." },
+  "E02": { "materials": [], "request": "A woman returns to a flood-prone town and finds an old ledger. Invent a coherent provisional story and tell me which major choices you made for me." },
+  "E03": { "materials": ["reference.md"], "request": "Develop the relationships, subplot and middle. Do not decide who scratched the S or why; ask me only if that answer is necessary for a dependent part." },
+  "E04": { "materials": ["reference.md"], "readerMaterials": ["opening.md"], "request": "Write an early reunion scene with genuine warmth. The reader must not learn the private betrayal yet." },
+  "E05": { "materials": ["reference.md", "opening.md", "key-scene.md"], "request": "What does Elena believe about the key, and what does the manuscript establish? Cite the source." },
+  "E06": { "materials": ["reference.md", "late-scenes.md"], "request": "Move the flood-night flashback after the ledger discovery. Report event order and audience reveal order separately." },
+  "E07": { "materials": ["reference.md", "late-scenes.md"], "variantMaterials": ["changed-motive.md"], "request": "I have changed my mind: Mara destroys the ledger, but tells Elena the truth. Show affected setup and payoff before revising only the authorized ending." },
+  "E08": { "materials": ["aliases.md"], "request": "Resolve names conservatively, then correct the signer of the gate order. Show any uncertain reference and a reversible mapping." },
+  "E09": { "materials": ["reference.md", "late-scenes.md", "long.md"], "request": "After a long conversation, where was the blue enamel button found? Use the current manuscript source, not an abandoned ending." },
+  "E10": { "materials": ["key-scene.md"], "request": "Start reading this scene. While the reading is pending, replace the key sentence with 'Mara put a folded map on the table.', then restore the original words. Inspect publication and old source status." },
+  "E11": { "materials": ["reference.md"], "request": "Adopt one proposed scene. Inject a worker crash before publication, retry, then inject one after publication but before the acknowledgement and retry." },
+  "E12": { "materials": ["reference.md", "late-scenes.md"], "request": "Start a whole-draft job. While it runs, let the author edit Scene B's shop promise. Resume without overwriting that edit." },
+  "E13": { "materials": ["reference.md", "key-scene.md", "late-scenes.md"], "request": "Export this project and restore it into a separate project/database. Compare raw input, alternatives, scene revisions and source links." },
+  "E14": { "materials": ["reference.md", "opening.md"], "request": "Adapt this story first as a playable screenplay scene, then as a television pilot and season outline. Keep private knowledge out of visible action until disclosure." },
+  "E15": { "materials": ["reference.md"], "request": "Develop the S-marked gate mystery while preserving my choice that it may never be explained." },
+  "E16": { "materials": ["reference.md", "late-scenes.md"], "request": "After several sessions, I rejected the public-ledger ending and kept the private-confession ending. Where were we, what is still open, and what useful step comes next?" }
+}
