@@ -1,0 +1,150 @@
+import { randomUUID } from "node:crypto";
+import type { Db } from "mongodb";
+import type { EngineState } from "../engine/model";
+import {
+  isStale,
+  type DraftVersion,
+  type StoryDraft,
+  type StoryFormat,
+  type TalkEntry,
+} from "./model";
+
+export class DraftConflict extends Error {}
+
+/** One piece of the author's own words, wherever it was said. */
+export type AuthorSource = { id: string; text: string; createdAt: string };
+
+/**
+ * Story drafts live outside the book_engines aggregate: each build is an immutable
+ * version document, and the author's talk is stored verbatim before anything else.
+ */
+export class DraftStore {
+  constructor(readonly database: Db) {}
+
+  private get talk() {
+    return this.database.collection<TalkEntry & { _id?: unknown }>("story_talk");
+  }
+  private get versions() {
+    return this.database.collection<DraftVersion & { _id?: unknown }>("story_drafts");
+  }
+
+  async project(projectId: string) {
+    const project = await this.database
+      .collection("projects")
+      .findOne({ id: projectId, owner_id: "local", deleted_at: null });
+    if (!project) throw new Error("Project not found.");
+    return { id: projectId, title: String(project["title"] ?? "Untitled book") };
+  }
+
+  /** Saves the author's words exactly as given. Repeating the same id is a no-op. */
+  async addTalk(projectId: string, id: string, text: string) {
+    await this.project(projectId);
+    await this.talk.updateOne(
+      { id },
+      { $setOnInsert: { id, projectId, text, createdAt: new Date().toISOString() } },
+      { upsert: true },
+    );
+    const saved = await this.talk.findOne({ id }, { projection: { _id: 0 } });
+    if (!saved || saved.projectId !== projectId) throw new Error("That message belongs elsewhere.");
+    const entry: TalkEntry = {
+      id: saved.id,
+      projectId: saved.projectId,
+      text: saved.text,
+      createdAt: saved.createdAt,
+    };
+    return entry;
+  }
+
+  async listTalk(projectId: string): Promise<TalkEntry[]> {
+    return this.talk
+      .find({ projectId }, { projection: { _id: 0 } })
+      .sort({ createdAt: 1 })
+      .toArray();
+  }
+
+  /** Everything the author has said: dedicated story talk plus earlier Develop messages. */
+  async authorSources(projectId: string): Promise<AuthorSource[]> {
+    const engine = await this.database
+      .collection<EngineState & { _id: string }>("book_engines")
+      .findOne({ _id: projectId }, { projection: { turns: 1 } });
+    const conversation = (engine?.turns ?? []).map((turn) => ({
+      id: turn.id,
+      text: turn.text,
+      createdAt: turn.createdAt,
+    }));
+    const talk = (await this.listTalk(projectId)).map(({ id, text, createdAt }) => ({
+      id,
+      text,
+      createdAt,
+    }));
+    return [...conversation, ...talk].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /** Version list without draft bodies, newest first. */
+  async listVersions(projectId: string): Promise<Omit<DraftVersion, "draft">[]> {
+    return this.versions
+      .find({ projectId }, { projection: { _id: 0, draft: 0 } })
+      .sort({ version: -1 })
+      .toArray();
+  }
+
+  async getVersion(projectId: string, version: number): Promise<DraftVersion | null> {
+    return this.versions.findOne({ projectId, version }, { projection: { _id: 0 } });
+  }
+
+  async latestComplete(projectId: string): Promise<DraftVersion | null> {
+    return this.versions.findOne(
+      { projectId, status: "complete" },
+      { projection: { _id: 0 }, sort: { version: -1 } },
+    );
+  }
+
+  async start(input: {
+    projectId: string;
+    format: StoryFormat;
+    model: string;
+    sourceCharacters: number;
+    sourceEntries: number;
+    basedOnVersion: number | null;
+  }): Promise<DraftVersion> {
+    await this.versions.createIndex({ projectId: 1, version: 1 }, { unique: true });
+    const latest = await this.versions.findOne(
+      { projectId: input.projectId },
+      { projection: { _id: 0 }, sort: { version: -1 } },
+    );
+    if (latest && latest.status === "building" && !isStale(latest))
+      throw new DraftConflict("A draft is already being built for this story.");
+    const version: DraftVersion = {
+      id: randomUUID(),
+      ...input,
+      version: (latest?.version ?? 0) + 1,
+      status: "building",
+      createdAt: new Date().toISOString(),
+      finishedAt: null,
+      draft: null,
+      error: null,
+    };
+    try {
+      await this.versions.insertOne({ ...version });
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === 11000)
+        throw new DraftConflict("Another draft build started at the same time.");
+      throw error;
+    }
+    return version;
+  }
+
+  async complete(id: string, draft: StoryDraft, saidCheck: { claimed: number; confirmed: number }) {
+    await this.versions.updateOne(
+      { id, status: "building" },
+      { $set: { status: "complete", draft, saidCheck, finishedAt: new Date().toISOString() } },
+    );
+  }
+
+  async fail(id: string, error: string) {
+    await this.versions.updateOne(
+      { id, status: "building" },
+      { $set: { status: "failed", error, finishedAt: new Date().toISOString() } },
+    );
+  }
+}

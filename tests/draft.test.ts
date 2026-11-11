@@ -1,0 +1,220 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { MongoClient } from "mongodb";
+import {
+  allElements,
+  resolution,
+  toStoryDraft,
+  verifyOrigins,
+  wireDraftSchema,
+  type WireDraft,
+} from "../src/lib/draft/model";
+import { buildDraftInput, DraftBuilder } from "../src/lib/draft/build.server";
+import { DraftConflict, DraftStore } from "../src/lib/draft/store.server";
+
+const AUTHOR =
+  "Mara, the lock keeper, delayed the flood warning to protect her sister Elena. Elena believes the key was lost.";
+
+const element = (
+  kind: WireDraft["elements"][number]["kind"],
+  title: string,
+  origin: "said" | "deduced" | "invented" = "invented",
+  quote = "",
+  extra: Partial<WireDraft["elements"][number]> = {},
+): WireDraft["elements"][number] => ({
+  kind,
+  title,
+  text: `${title} text`,
+  detail: "",
+  people: [],
+  origin,
+  quote,
+  ...extra,
+});
+
+const wire = (): WireDraft => ({
+  title: "The Flood Ledger",
+  logline: "A lock keeper's old lie surfaces with the spring flood.",
+  notes: "I invented the town council.",
+  elements: [
+    element("premise", "Premise", "said", "delayed the flood warning"),
+    element("ending", "Ending", "invented"),
+    element("ending_alternative", "Mara confesses"),
+    // Typographic quotes and different spacing still match the author's words.
+    element("character", "Mara", "said", "“Mara,  the lock keeper”", {
+      detail: "From silence to confession",
+    }),
+    // Claimed as said, but the quote is not in the author's words: must be downgraded.
+    element("character", "Elena", "said", "Elena is a schoolteacher"),
+    element("secret", "The delayed warning", "deduced", "should be dropped", { people: ["Mara"] }),
+    element("main_plot", "The key", "invented", "", { detail: "The key is found" }),
+    element("unit", "Chapter 1: High Water"),
+  ],
+  scenes: [
+    {
+      unit: "chapter 1: high water",
+      title: "The gate",
+      summary: "Elena searches for the key.",
+      pov: "Elena",
+      people: ["Elena"],
+      threads: ["The key"],
+      knowledge: "Elena does not know about the delay.",
+      origin: "invented",
+      quote: "",
+    },
+    {
+      unit: "Chapter 9: Missing",
+      title: "Orphan scene",
+      summary: "A scene whose unit title didn't match.",
+      pov: "Mara",
+      people: [],
+      threads: [],
+      knowledge: "",
+      origin: "invented",
+      quote: "",
+    },
+  ],
+  openQuestions: [{ question: "Does Mara confess?", why: "It decides the ending.", options: [] }],
+});
+
+test("the flat model output converts to a typed draft without losing scenes", () => {
+  assert.equal(wireDraftSchema.safeParse(wire()).success, true);
+  const draft = toStoryDraft(wire());
+  assert.equal(draft.premise.title, "Premise");
+  assert.deepEqual(draft.ending.alternatives, ["Mara confesses text"]);
+  assert.equal(draft.characters[0]?.arc, "From silence to confession");
+  assert.deepEqual(draft.secrets[0]?.knownBy, ["Mara"]);
+  assert.equal(draft.threads[0]?.kind, "main");
+  assert.equal(draft.structure[0]?.scenes[0]?.title, "The gate", "unit matching ignores case");
+  assert.equal(draft.structure[1]?.title, "Chapter 9: Missing", "unmatched scenes are kept");
+  assert.equal(draft.structure.flatMap((unit) => unit.scenes).length, 2);
+});
+
+test("'you said it' requires an exact quote from the author's words", () => {
+  const draft = verifyOrigins(toStoryDraft(wire()), AUTHOR);
+  assert.equal(draft.premise.origin, "said");
+  assert.equal(
+    draft.characters[0]?.origin,
+    "said",
+    "typographic quotes and spacing are normalized",
+  );
+  assert.equal(draft.characters[1]?.origin, "deduced", "an invented quote is not the author's");
+  assert.equal(draft.characters[1]?.quote, "");
+  assert.equal(draft.secrets[0]?.quote, "", "only 'said' elements keep quotes");
+  const counts = resolution(allElements(draft));
+  assert.equal(counts.said + counts.deduced + counts.invented, counts.total);
+  assert.equal(counts.said, 2);
+});
+
+test("the build input carries every part of the author's words and the previous draft", () => {
+  const sources = [
+    { id: "a", text: "First part about Mara.", createdAt: "2026-11-01T10:00:00.000Z" },
+    { id: "b", text: "Second part: the ending changes.", createdAt: "2026-11-02T10:00:00.000Z" },
+  ];
+  const first = buildDraftInput(sources, "series", null);
+  assert.match(first, /FORMAT: television series/);
+  assert.match(first, /First part about Mara\.[\s\S]*Second part: the ending changes\./);
+  assert.doesNotMatch(first, /PREVIOUS DRAFT/);
+  const next = buildDraftInput(sources, "novel", toStoryDraft(wire()));
+  assert.match(next, /PREVIOUS DRAFT/);
+  assert.match(next, /The Flood Ledger/);
+});
+
+test(
+  "draft builds are saved as versions built from everything the author said",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const database = client.db(`storymatic_draft_test_${randomUUID().replaceAll("-", "")}`);
+    const projectId = randomUUID();
+    try {
+      await client.connect();
+      await database
+        .collection("projects")
+        .insertOne({ id: projectId, owner_id: "local", deleted_at: null, title: "Flood" });
+      // An earlier Develop message counts as the author's words too.
+      await database.collection("book_engines").insertOne({
+        _id: projectId as never,
+        turns: [
+          {
+            id: randomUUID(),
+            text: "Mara, the lock keeper",
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+      });
+      const store = new DraftStore(database);
+      const inputs: string[] = [];
+      let fail = false;
+      const builder = new DraftBuilder(store, async (_system, input) => {
+        inputs.push(input);
+        if (fail) throw new Error("The model was unavailable.");
+        return wire();
+      });
+
+      await assert.rejects(
+        new DraftBuilder(new DraftStore(database)).buildNow(randomUUID(), "novel"),
+        /Project not found/,
+      );
+
+      const talkId = randomUUID();
+      await store.addTalk(projectId, talkId, AUTHOR);
+      await store.addTalk(projectId, talkId, "a retried request must not duplicate or replace");
+      assert.equal((await store.listTalk(projectId)).length, 1);
+      assert.equal((await store.listTalk(projectId))[0]?.text, AUTHOR);
+      assert.equal((await store.authorSources(projectId)).length, 2);
+
+      const first = await builder.buildNow(projectId, "novel");
+      assert.equal(first.status, "complete");
+      assert.deepEqual(first.saidCheck, { claimed: 3, confirmed: 2 });
+      assert.equal(first.version, 1);
+      assert.equal(first.basedOnVersion, null);
+      assert.equal(first.sourceEntries, 2);
+      assert.equal(first.draft?.characters[1]?.origin, "deduced");
+      assert.match(inputs[0]!, /Mara, the lock keeper[\s\S]*delayed the flood warning/);
+
+      await store.addTalk(projectId, randomUUID(), "Actually, Elena knew all along.");
+      const second = await builder.buildNow(projectId, "film");
+      assert.equal(second.version, 2);
+      assert.equal(second.basedOnVersion, 1);
+      assert.match(inputs[1]!, /PREVIOUS DRAFT[\s\S]*The Flood Ledger/);
+      assert.match(inputs[1]!, /Elena knew all along/);
+
+      await store.start({
+        projectId,
+        format: "novel",
+        model: "test",
+        sourceCharacters: 1,
+        sourceEntries: 1,
+        basedOnVersion: 2,
+      });
+      await assert.rejects(builder.buildNow(projectId, "novel"), DraftConflict);
+      await database
+        .collection("story_drafts")
+        .updateOne({ projectId, version: 3 }, { $set: { createdAt: "2026-01-01T00:00:00.000Z" } });
+
+      fail = true;
+      const failed = await builder.buildNow(projectId, "novel");
+      assert.equal(failed.version, 4, "an interrupted build no longer blocks a new one");
+      assert.equal(failed.status, "failed");
+      assert.equal(failed.error, "The model was unavailable.");
+      assert.equal((await store.latestComplete(projectId))?.version, 2);
+      assert.deepEqual(
+        (await store.listVersions(projectId)).map((version) => [
+          version.version,
+          "draft" in version,
+        ]),
+        [
+          [4, false],
+          [3, false],
+          [2, false],
+          [1, false],
+        ],
+      );
+    } finally {
+      await database.dropDatabase();
+      await client.close();
+    }
+  },
+);

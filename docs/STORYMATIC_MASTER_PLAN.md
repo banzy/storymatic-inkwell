@@ -1,5 +1,7 @@
 # Storymatic: the evolving ghostwriter
 
+> **Superseded direction (11 Nov 2026):** the current product direction is [draft first, refine in harmonics](STORYMATIC_DIRECTION.md). This document remains a reference for ideas that still apply.
+
 Date: 16 October 2026  
 Status: Implementation plan based on the author's direction in this conversation.  
 Scope: Core Storymatic for developing, drafting, and revising stories. Draften integration follows later.  

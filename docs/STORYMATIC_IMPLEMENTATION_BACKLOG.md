@@ -1,5 +1,7 @@
 # Storymatic implementation backlog
 
+> **Superseded direction (11 Nov 2026):** the current product direction is [draft first, refine in harmonics](STORYMATIC_DIRECTION.md). This document remains a reference for ideas that still apply.
+
 Date: 16 October 2026  
 Status: T01 local baseline and T02 reference fixtures recorded 31 October 2026; remaining tasks planned.
 Product and architecture contract: [Master plan](STORYMATIC_MASTER_PLAN.md).

@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { ProjectShell } from "@/components/studio/project-shell";
-import { BookAtGlance, BookMemory } from "@/components/studio/book-memory";
+import { BookMemory } from "@/components/studio/book-memory";
+import { DraftAtGlance, StoryDevelop, StoryDraftView } from "@/components/studio/story-draft";
 import {
   getBookEngine,
   sendBookMessage,
@@ -139,23 +140,14 @@ function BookConversation() {
 
   return (
     <ProjectShell projectId={projectId} projectTitle={book.data.project.title} mode={view === "book" ? "book" : "develop"} onExport={exportMemory} status={<span className="text-xs text-muted-foreground" role="status">{busy ? "Working…" : adopting ? "Scene addition needs finishing" : "Saved"}</span>}>
-      {view === "book" ? <div className="min-h-0 flex-1 overflow-y-auto"><BookMemory state={state} projectId={projectId} onUndo={undoLast} undoDisabled={busy || Boolean(adopting)} />{error && <p role="alert" className="mx-auto max-w-5xl px-8 pb-6 text-sm text-destructive">{error}</p>}</div> : <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,3fr)_minmax(290px,1fr)]">
+      {view === "book" ? <div className="min-h-0 flex-1 overflow-y-auto"><StoryDraftView projectId={projectId} />{state.items.length > 0 && <details className="mx-auto max-w-5xl border-t border-border px-8 py-6"><summary className="cursor-pointer text-sm font-medium">Earlier book notes ({state.items.length})</summary><BookMemory state={state} projectId={projectId} onUndo={undoLast} undoDisabled={busy || Boolean(adopting)} /></details>}{error && <p role="alert" className="mx-auto max-w-5xl px-8 pb-6 text-sm text-destructive">{error}</p>}</div> : <div className="grid min-h-0 flex-1 lg:grid-cols-[minmax(0,3fr)_minmax(290px,1fr)]">
         <main className="mx-auto w-full max-w-3xl space-y-8 overflow-y-auto px-5 py-8 sm:px-8 sm:py-12">
-          <div>
-            <p className="text-xs font-semibold uppercase text-muted-foreground">Develop</p>
-            <h1 className="mt-2 font-serif text-4xl">Let’s develop your book.</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Bring fragments, a scene you can imagine, a contradiction, or an ending you haven’t
-              decided. We can start there.
-            </p>
-          </div>
-          {state.turns.length === 0 && <section className="space-y-5 border-t border-border pt-8" aria-label="Ways to begin">
-            <p className="font-serif text-xl leading-relaxed">Tell me the story as it exists in your head. Fragments, contradictions and half-made decisions are welcome.</p>
-            <div className="flex flex-wrap gap-2">
-              {["I have a story about…", "I can see one scene clearly…", "I know the ending, but not how we arrive there…"].map((example) => <Button key={example} variant="outline" size="sm" onClick={() => { setText(example.replace("…", "")); document.getElementById("book-message")?.focus(); }}>{example}</Button>)}
-            </div>
-          </section>}
-          <div className="lg:hidden"><Sheet><SheetTrigger asChild><Button variant="outline" size="sm">Book at a glance</Button></SheetTrigger><SheetContent side="right" className="w-[min(90vw,370px)] overflow-y-auto p-6"><SheetHeader><SheetTitle className="sr-only">Book at a glance</SheetTitle></SheetHeader><BookAtGlance state={state} projectId={projectId} onUndo={undoLast} undoDisabled={busy || Boolean(adopting)} /></SheetContent></Sheet></div>
+          <StoryDevelop projectId={projectId} />
+          <div className="lg:hidden"><Sheet><SheetTrigger asChild><Button variant="outline" size="sm">Your story so far</Button></SheetTrigger><SheetContent side="right" className="w-[min(90vw,370px)] overflow-y-auto p-6"><SheetHeader><SheetTitle className="sr-only">Your story so far</SheetTitle></SheetHeader><DraftAtGlance projectId={projectId} /></SheetContent></Sheet></div>
+          {state.turns.length > 0 && <details className="border-t border-border pt-6">
+          <summary className="cursor-pointer text-sm font-medium">Earlier conversation with Storymatic ({state.turns.length} {state.turns.length === 1 ? "message" : "messages"})</summary>
+          <p className="mt-2 text-xs text-muted-foreground">Your messages here are part of what every draft build reads.</p>
+          <div className="mt-6 space-y-8">
           <div className="space-y-8" aria-label="Book conversation">
             {state.turns.map((turn) => {
               const pending = turn.proposals.filter((proposal) => proposal.status === "pending");
@@ -373,8 +365,10 @@ function BookConversation() {
               </Button>
             </div>
           </form>
+          </div>
+          </details>}
         </main>
-        <aside className="hidden border-l border-border bg-secondary/20 p-6 lg:block" aria-label="Book at a glance"><div className="sticky top-6 max-h-[calc(100vh-10rem)] overflow-y-auto"><BookAtGlance state={state} projectId={projectId} onUndo={undoLast} undoDisabled={busy || Boolean(adopting)} /></div></aside>
+        <aside className="hidden border-l border-border bg-secondary/20 p-6 lg:block" aria-label="Your story so far"><div className="sticky top-6 max-h-[calc(100vh-10rem)] overflow-y-auto"><DraftAtGlance projectId={projectId} /></div></aside>
       </div>}
     </ProjectShell>
   );

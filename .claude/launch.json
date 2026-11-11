@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "storymatic-dev",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["vite", "dev", "--port", "5179", "--host", "127.0.0.1"],
+      "port": 5179
+    },
+    {
+      "name": "storymatic-demo",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["MONGODB_DB=storymatic_draft_demo", "npx", "vite", "dev", "--port", "5180", "--host", "127.0.0.1"],
+      "port": 5180
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import Anthropic from "@anthropic-ai/sdk";
 import { engineReplySchema, itemKinds, type EngineReply } from "./model";
 
 const string = { type: "string" };
@@ -38,12 +39,93 @@ export const REPLY_JSON_SCHEMA = object({
 
 export type EngineGenerator = (system: string, input: string) => Promise<EngineReply>;
 
-export async function generateStructuredResponse(options: {
+type StructuredRequest = {
   system: string;
   input: string;
   schemaName: string;
   schema: Record<string, unknown>;
-}): Promise<unknown> {
+  /** Upper bound on output length; whole-story drafts need far more than a reply. */
+  maxTokens?: number;
+  effort?: "low" | "medium" | "high";
+  /** Long jobs (a whole draft) may run for many minutes. */
+  timeoutMs?: number;
+};
+
+/** The model a Claude request will use, for recording alongside its output. */
+export function activeModel() {
+  return process.env["ANTHROPIC_API_KEY"]?.trim()
+    ? process.env["ANTHROPIC_MODEL"]?.trim() || CLAUDE_DEFAULT_MODEL
+    : process.env["STORYMATIC_MODEL"] || "gpt-6-astra";
+}
+
+/** Claude is used whenever ANTHROPIC_API_KEY is set; otherwise the OpenAI path below. */
+export async function generateStructuredResponse(options: StructuredRequest): Promise<unknown> {
+  const anthropicKey = process.env["ANTHROPIC_API_KEY"]?.trim();
+  if (anthropicKey) return generateWithClaude(options, anthropicKey);
+  return generateWithOpenAI(options);
+}
+
+const CLAUDE_DEFAULT_MODEL = "claude-opus-5-5";
+// Models that accept the server-side refusal fallback ("default" routing).
+const CLAUDE_FALLBACK_MODELS = new Set([
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-fable-5-2",
+  "claude-fable-5-1",
+  "claude-opus-5",
+]);
+
+async function generateWithClaude(options: StructuredRequest, apiKey: string) {
+  const model = process.env["ANTHROPIC_MODEL"]?.trim() || CLAUDE_DEFAULT_MODEL;
+  const client = new Anthropic({ apiKey, timeout: options.timeoutMs ?? 300_000, maxRetries: 1 });
+  let message: Anthropic.Beta.BetaMessage;
+  try {
+    const stream = client.beta.messages.stream({
+      model,
+      max_tokens: options.maxTokens ?? 32000,
+      system: options.system,
+      messages: [{ role: "user", content: options.input }],
+      output_config: {
+        effort: options.effort ?? "medium",
+        format: { type: "json_schema", schema: options.schema },
+      },
+      ...(CLAUDE_FALLBACK_MODELS.has(model)
+        ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }
+        : {}),
+    });
+    message = await stream.finalMessage();
+  } catch (error) {
+    // Never expose response bodies, credentials or manuscript context in errors.
+    if (error instanceof Anthropic.AuthenticationError)
+      throw new Error("The Anthropic key was not accepted. Your writing is saved.");
+    if (error instanceof Anthropic.RateLimitError)
+      throw new Error(
+        "Claude is busy or this account has reached its usage limit. Your message has been saved; retry later.",
+      );
+    if (error instanceof Anthropic.APIError)
+      throw new Error(
+        `Writing assistance could not complete the request (${error.status ?? "network"}). Your writing is saved.`,
+      );
+    throw new Error("Storymatic couldn't reach its writing assistance. Your writing is saved.");
+  }
+  if (message.stop_reason === "refusal")
+    throw new Error(
+      "The writing assistant declined this request. Your writing is saved; try rephrasing.",
+    );
+  if (message.stop_reason === "max_tokens")
+    throw new Error(
+      "The response was too long to finish. Your writing is saved; try a smaller request.",
+    );
+  const text = message.content
+    .filter((block): block is Anthropic.Beta.BetaTextBlock => block.type === "text")
+    .map((block) => block.text)
+    .join("");
+  if (!text)
+    throw new Error("The writing assistant returned no usable response. Your writing is saved.");
+  return JSON.parse(text) as unknown;
+}
+
+async function generateWithOpenAI(options: StructuredRequest): Promise<unknown> {
   const key = process.env["OPENAI_API_KEY"];
   if (!key)
     throw new Error(
@@ -52,13 +134,13 @@ export async function generateStructuredResponse(options: {
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    signal: AbortSignal.timeout(90_000),
+    signal: AbortSignal.timeout(options.timeoutMs ?? 90_000),
     body: JSON.stringify({
       model: process.env["STORYMATIC_MODEL"] || "gpt-6-astra",
       store: false,
       instructions: options.system,
       input: options.input,
-      max_output_tokens: 12000,
+      max_output_tokens: options.maxTokens ?? 12000,
       text: {
         format: {
           type: "json_schema",
