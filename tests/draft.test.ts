@@ -10,6 +10,7 @@ import {
   wireDraftSchema,
   type WireDraft,
 } from "../src/lib/draft/model";
+import { diffDrafts } from "../src/lib/draft/diff";
 import { buildDraftInput, DraftBuilder } from "../src/lib/draft/build.server";
 import { DraftConflict, DraftStore } from "../src/lib/draft/store.server";
 
@@ -218,3 +219,25 @@ test(
     }
   },
 );
+
+test("diffDrafts reports what a new version added, changed, removed and sharpened", () => {
+  const before = verifyOrigins(toStoryDraft(wire()), AUTHOR); // Elena: deduced
+  const after = structuredClone(before);
+  after.characters[0]!.arc = "From silence to exile"; // changed
+  after.characters[1]!.origin = "said"; // sharpened (content same)
+  after.characters.push({
+    name: "Tomas",
+    description: "The ferryman",
+    arc: "",
+    origin: "invented",
+    quote: "",
+  }); // added
+  after.threads.pop(); // removed
+  const diff = diffDrafts(before, after);
+  assert.deepEqual(diff.added, [{ section: "Characters", label: "Tomas" }]);
+  assert.deepEqual(diff.changed, [{ section: "Characters", label: "Mara" }]);
+  assert.deepEqual(diff.removed, [{ section: "Plots", label: "The key" }]);
+  assert.deepEqual(diff.sharpened, [{ section: "Characters", label: "Elena" }]);
+  const same = diffDrafts(before, structuredClone(before));
+  assert.equal(same.added.length + same.changed.length + same.removed.length, 0);
+});

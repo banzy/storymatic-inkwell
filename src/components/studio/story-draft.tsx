@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { diffDrafts, type DraftChange } from "@/lib/draft/diff";
 import { Textarea } from "@/components/ui/textarea";
 import {
   addStoryTalk,
@@ -406,6 +407,58 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+function ChangeList({ title, items }: { title: string; items: DraftChange[] }) {
+  if (items.length === 0) return null;
+  return (
+    <div>
+      <p className="text-xs font-semibold">
+        {title} ({items.length})
+      </p>
+      <ul className="mt-1 space-y-0.5 text-sm">
+        {items.map((item, index) => (
+          <li key={index}>
+            <span className="text-muted-foreground">{item.section}: </span>
+            {item.label}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** What this version changed compared with the one it refined. */
+function WhatChanged({
+  from,
+  before,
+  after,
+}: {
+  from: number;
+  before: StoryDraft;
+  after: StoryDraft;
+}) {
+  const diff = diffDrafts(before, after);
+  const total =
+    diff.added.length + diff.changed.length + diff.removed.length + diff.sharpened.length;
+  return (
+    <details className="rounded-md border border-border px-4 py-3" open={total <= 40}>
+      <summary className="cursor-pointer text-sm font-semibold">
+        What changed since version {from}
+        <span className="ml-2 font-normal text-muted-foreground">
+          {total === 0
+            ? "nothing"
+            : `${diff.added.length} new · ${diff.changed.length} reworked · ${diff.removed.length} removed · ${diff.sharpened.length} now yours`}
+        </span>
+      </summary>
+      <div className="mt-3 grid gap-4 sm:grid-cols-2">
+        <ChangeList title="New" items={diff.added} />
+        <ChangeList title="Reworked" items={diff.changed} />
+        <ChangeList title="Removed" items={diff.removed} />
+        <ChangeList title="Now marked as yours" items={diff.sharpened} />
+      </div>
+    </details>
+  );
+}
+
 /** Book: the complete draft, every element marked by origin. */
 export function StoryDraftView({ projectId }: { projectId: string }) {
   const overview = useDraftOverview(projectId);
@@ -417,6 +470,13 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
     queryKey: ["story-draft-version", projectId, shown],
     queryFn: () => fetchVersion({ data: { projectId, version: shown! } }),
     enabled: shown !== null,
+    staleTime: Infinity,
+  });
+  const basedOn = version.data?.basedOnVersion ?? null;
+  const previous = useQuery({
+    queryKey: ["story-draft-version", projectId, basedOn],
+    queryFn: () => fetchVersion({ data: { projectId, version: basedOn! } }),
+    enabled: basedOn !== null,
     staleTime: Infinity,
   });
   const [filter, setFilter] = useState<Origin | null>(null);
@@ -516,6 +576,10 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
             ))}
           </div>
         </header>
+
+        {basedOn !== null && previous.data?.draft && (
+          <WhatChanged from={basedOn} before={previous.data.draft} after={draft} />
+        )}
 
         {draft.notes && (
           <aside className="rounded-md border-l-2 border-primary bg-accent/40 px-4 py-3">
