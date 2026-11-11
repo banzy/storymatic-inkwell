@@ -73,7 +73,7 @@ That gives Draften enough to write from. The prose Draften writes comes back to 
 
 0. **The AI works.** Done 11 Nov 2026: the engine uses Claude when `ANTHROPIC_API_KEY` is set and OpenAI otherwise.
 1. **Talk → complete draft.** First version built 11 Nov 2026 (`src/lib/draft/`, Develop and Book views). The author talks or pastes without a length limit and presses one button. The whole story arrives at low resolution, with every element marked by origin, and the author chooses the format (book, film or series). This replaces approving proposals one by one.
-2. **Add a harmonic.** Each new conversation refines the whole draft. Each session saves a version so the author can go back. The app shows what changed and where the story is still blurry. The memory layers from section 4 are built here.
+2. **Add a harmonic.** Each new conversation refines the whole draft. Each session saves a version so the author can go back. The app shows what changed and where the story is still blurry. The memory layers from section 4 are built here. *Status 11 Nov 2026: what changed (`diff.ts`) and the three memory layers (`memory.ts`: fundamental, summary, focus around one unit, with the author's own words always included) exist and are tested. Nothing calls the layers yet; step 3 and 4 are their first users, and today's whole-draft build still sends everything.*
 3. **Change the fundamental.** A structural change shows its consequences, keeps what's compatible, and reworks what breaks, after the author sees the list.
 4. **Learn from details, and hand off to Draften.** Scene plans go out to Draften, prose comes back, and characters update.
 

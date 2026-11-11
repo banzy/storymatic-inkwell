@@ -11,6 +11,7 @@ import {
   type WireDraft,
 } from "../src/lib/draft/model";
 import { diffDrafts } from "../src/lib/draft/diff";
+import { buildMemory, short } from "../src/lib/draft/memory";
 import { buildDraftInput, DraftBuilder } from "../src/lib/draft/build.server";
 import { DraftConflict, DraftStore } from "../src/lib/draft/store.server";
 
@@ -240,4 +241,28 @@ test("diffDrafts reports what a new version added, changed, removed and sharpene
   assert.deepEqual(diff.sharpened, [{ section: "Characters", label: "Elena" }]);
   const same = diffDrafts(before, structuredClone(before));
   assert.equal(same.added.length + same.changed.length + same.removed.length, 0);
+});
+
+test("memory layers grow with resolution and always keep the author's words", () => {
+  const draft = verifyOrigins(toStoryDraft(wire()), AUTHOR);
+  const fundamental = buildMemory(draft, "fundamental");
+  const summary = buildMemory(draft, "summary");
+  const focus = buildMemory(draft, "focus", "chapter 1: HIGH WATER");
+  assert.ok(fundamental.text.length < summary.text.length);
+  assert.ok(summary.text.length < focus.text.length);
+  for (const memory of [fundamental, summary, focus]) {
+    assert.match(memory.text, /THE AUTHOR'S OWN WORDS[\s\S]*delayed the flood warning/);
+    assert.match(memory.text, /SECRET The delayed warning/);
+  }
+  assert.doesNotMatch(fundamental.text, /UNIT Chapter 1/);
+  assert.match(summary.text, /UNIT Chapter 1: High Water/);
+  assert.doesNotMatch(summary.text, /KNOWLEDGE:/);
+  assert.match(focus.text, /KNOWLEDGE: Elena does not know about the delay/);
+  assert.ok(fundamental.omitted.length > 0, "a layer says what it left out");
+  assert.equal(
+    buildMemory(draft, "focus").omitted.at(-1),
+    "no unit was chosen, so no scene detail",
+  );
+  assert.equal(short("First one. Second one.", 160), "First one.");
+  assert.ok(short("x".repeat(500), 50).length <= 50);
 });
