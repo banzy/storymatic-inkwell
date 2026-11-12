@@ -4,11 +4,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { impactLabels, type ChangeProposal } from "@/lib/draft/change";
 import { diffDrafts, type DraftChange } from "@/lib/draft/diff";
 import { Textarea } from "@/components/ui/textarea";
 import {
   addStoryTalk,
+  applyStoryChange,
   buildStoryDraft,
+  discardStoryChange,
+  proposeStoryChange,
   getStoryDraftOverview,
   getStoryDraftVersion,
 } from "@/lib/draft.functions";
@@ -407,6 +411,132 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+/** Change the fundamental: describe a change, review its consequences, then apply it. */
+function ChangeTheStory({ projectId, disabled }: { projectId: string; disabled: boolean }) {
+  const client = useQueryClient();
+  const propose = useServerFn(proposeStoryChange);
+  const apply = useServerFn(applyStoryChange);
+  const discard = useServerFn(discardStoryChange);
+  const [text, setText] = useState("");
+  const [proposal, setProposal] = useState<ChangeProposal | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = () => void client.invalidateQueries({ queryKey: ["story-draft", projectId] });
+  const fail = (reason: unknown) =>
+    setError(reason instanceof Error ? reason.message : "That didn't finish. Nothing changed.");
+
+  const analyse = useMutation({
+    mutationFn: () => propose({ data: { projectId, text } }),
+    onSuccess: (result) => {
+      setProposal(result);
+      setError(null);
+    },
+    onError: fail,
+  });
+  const accept = useMutation({
+    mutationFn: (changeId: string) => apply({ data: { projectId, changeId } }),
+    onSuccess: () => {
+      setProposal(null);
+      setText("");
+      setError(null);
+    },
+    onError: fail,
+    onSettled: refresh,
+  });
+  const reject = useMutation({
+    mutationFn: (changeId: string) => discard({ data: { projectId, changeId } }),
+    onSuccess: () => setProposal(null),
+    onError: fail,
+  });
+  const busy = analyse.isPending || accept.isPending || reject.isPending;
+
+  return (
+    <details className="rounded-md border border-border px-4 py-3">
+      <summary className="cursor-pointer text-sm font-semibold">
+        Change something fundamental
+        <span className="ml-2 font-normal text-muted-foreground">
+          a motive, an identity, the ending
+        </span>
+      </summary>
+      <div className="mt-3 space-y-3">
+        {!proposal && (
+          <>
+            <label htmlFor="story-change" className="sr-only">
+              The change you want
+            </label>
+            <Textarea
+              id="story-change"
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              rows={3}
+              placeholder="For example: the killer is actually the sister, and the ending is now a trial."
+              disabled={busy || disabled}
+            />
+            <Button
+              type="button"
+              disabled={busy || disabled || text.trim().length < 3}
+              onClick={() => analyse.mutate()}
+            >
+              {analyse.isPending
+                ? "Working out the consequences…"
+                : "Show me what this would change"}
+            </Button>
+            {disabled && (
+              <p className="text-xs text-muted-foreground">
+                Available when the newest version is open and nothing is being built.
+              </p>
+            )}
+          </>
+        )}
+        {proposal && (
+          <div className="space-y-3">
+            <p className="whitespace-pre-wrap text-sm italic">“{proposal.text}”</p>
+            <p className="text-sm leading-relaxed">{proposal.impact.summary}</p>
+            {proposal.impact.impacts.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Nothing else in the draft breaks.</p>
+            ) : (
+              <ul className="space-y-1.5 text-sm">
+                {proposal.impact.impacts.map((item, index) => (
+                  <li key={index}>
+                    <span className="mr-2 rounded border border-border px-1.5 py-0.5 text-xs font-semibold">
+                      {impactLabels[item.action]}
+                    </span>
+                    <span className="text-muted-foreground">{item.section}: </span>
+                    {item.label}
+                    <span className="block pl-1 text-xs text-muted-foreground">{item.why}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {proposal.impact.keeps && (
+              <p className="text-xs text-muted-foreground">
+                Stays as it is: {proposal.impact.keeps}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" disabled={busy} onClick={() => accept.mutate(proposal.id)}>
+                {accept.isPending ? "Starting the new version…" : "Apply and build a new version"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => reject.mutate(proposal.id)}
+              >
+                Not this
+              </Button>
+            </div>
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+      </div>
+    </details>
+  );
+}
+
 function ChangeList({ title, items }: { title: string; items: DraftChange[] }) {
   if (items.length === 0) return null;
   return (
@@ -576,6 +706,12 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
             ))}
           </div>
         </header>
+
+        <ChangeTheStory
+          key={meta.version}
+          projectId={projectId}
+          disabled={shown !== complete[0]?.version || isBuilding(latest, now)}
+        />
 
         {basedOn !== null && previous.data?.draft && (
           <WhatChanged from={basedOn} before={previous.data.draft} after={draft} />

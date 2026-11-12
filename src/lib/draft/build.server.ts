@@ -12,6 +12,7 @@ import {
   type StoryDraft,
   type StoryFormat,
 } from "./model";
+import type { ChangeProposal } from "./change";
 import { DraftConflict, DraftStore, type AuthorSource } from "./store.server";
 
 export const DRAFT_PROMPT = `You are Storymatic, a ghostwriter. The author has a story in their head and has explained
@@ -69,6 +70,7 @@ export function buildDraftInput(
   sources: AuthorSource[],
   format: StoryFormat,
   previous: StoryDraft | null,
+  change: ChangeProposal | null = null,
 ) {
   const words = sources
     .map(
@@ -83,6 +85,10 @@ export function buildDraftInput(
   if (previous)
     parts.push(
       `PREVIOUS DRAFT (the current version of the story). Build the new version from it: keep everything that still fits the author's words, especially elements the author said; refine and extend where the author has said more; change only what new words contradict or what no longer holds together. Re-mark origins against the author's words.\n${JSON.stringify(previous)}`,
+    );
+  if (change)
+    parts.push(
+      `APPROVED CHANGE. The author decided this after reviewing its consequences. It is final and overrides the earlier words and the previous draft wherever they disagree:\n${change.text}\n\nThe author approved exactly this list of consequences:\n${JSON.stringify(change.impact)}\n\nRework, remove or add what the list says, in every place it touches. Keep everything else exactly as in the previous draft, including its origins and quotes. Re-check secrets and who-knows-what in every scene the change reaches.`,
     );
   return parts.join("\n\n");
 }
@@ -110,22 +116,36 @@ export class DraftBuilder {
   ) {}
 
   /** Records a new version and returns it at once; the build itself continues in the background. */
-  async start(projectId: string, format: StoryFormat) {
-    const { version, run } = await this.prepare(projectId, format);
+  async start(projectId: string, format: StoryFormat, changeId?: string) {
+    const { version, run } = await this.prepare(projectId, format, changeId);
     void run();
     return version;
   }
 
   /** Same as start, but waits for the build to finish. Used by tests and scripts. */
-  async buildNow(projectId: string, format: StoryFormat) {
-    const { version, run } = await this.prepare(projectId, format);
+  async buildNow(projectId: string, format: StoryFormat, changeId?: string) {
+    const { version, run } = await this.prepare(projectId, format, changeId);
     await run();
     return (await this.store.getVersion(projectId, version.version)) as DraftVersion;
   }
 
-  private async prepare(projectId: string, format: StoryFormat) {
+  private async prepare(projectId: string, format: StoryFormat, changeId?: string) {
     await this.store.project(projectId);
+    let change: ChangeProposal | null = null;
+    if (changeId) {
+      change = await this.store.getChange(projectId, changeId);
+      if (!change || change.status !== "proposed")
+        throw new DraftConflict("That change was already applied or discarded.");
+      const current = await this.store.latestComplete(projectId);
+      if (current?.version !== change.basedOnVersion)
+        throw new DraftConflict(
+          "The draft changed since this was analysed. Ask for the change again.",
+        );
+    }
     const sources = await this.store.authorSources(projectId);
+    // The change is the author's own decision: it is read as their words and saved with them.
+    if (change)
+      sources.push({ id: change.id, text: change.text, createdAt: new Date().toISOString() });
     const characters = sources.reduce((sum, source) => sum + source.text.length, 0);
     if (!characters)
       throw new DraftConflict("Tell Storymatic about your story first, then build the draft.");
@@ -142,11 +162,18 @@ export class DraftBuilder {
       sourceEntries: sources.length,
       basedOnVersion: previous?.version ?? null,
     });
+    if (change) {
+      if (!(await this.store.settleChange(change.id, "applied"))) {
+        await this.store.fail(version.id, "That change was already applied or discarded.");
+        throw new DraftConflict("That change was already applied or discarded.");
+      }
+      await this.store.addTalk(projectId, change.id, change.text);
+    }
     const run = async () => {
       try {
         const raw = await this.generate(
           DRAFT_PROMPT,
-          buildDraftInput(sources, format, previous?.draft ?? null),
+          buildDraftInput(sources, format, previous?.draft ?? null, change),
         );
         const parsed = wireDraftSchema.safeParse(raw);
         if (!parsed.success)

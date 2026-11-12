@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "mongodb";
 import type { EngineState } from "../engine/model";
+import type { ChangeProposal } from "./change";
 import {
   isStale,
   type DraftVersion,
@@ -78,6 +79,24 @@ export class DraftStore {
       createdAt,
     }));
     return [...conversation, ...talk].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  private get changes() {
+    return this.database.collection<ChangeProposal & { _id?: unknown }>("story_changes");
+  }
+
+  async saveChange(proposal: ChangeProposal) {
+    await this.changes.insertOne({ ...proposal });
+  }
+
+  async getChange(projectId: string, id: string): Promise<ChangeProposal | null> {
+    return this.changes.findOne({ id, projectId }, { projection: { _id: 0 } });
+  }
+
+  /** Moves a proposal out of "proposed" exactly once; returns false if it already moved. */
+  async settleChange(id: string, status: "applied" | "discarded") {
+    const result = await this.changes.updateOne({ id, status: "proposed" }, { $set: { status } });
+    return result.modifiedCount === 1;
   }
 
   /** Version list without draft bodies, newest first. */

@@ -48,6 +48,45 @@ export const addStoryTalk = createServerFn({ method: "POST" })
     return store.addTalk(data.projectId, data.id, data.text);
   });
 
+/** Step 1 of changing the fundamental: list the consequences. Nothing is rebuilt yet. */
+export const proposeStoryChange = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) =>
+    project.extend({ text: z.string().trim().min(3).max(20_000) }).parse(input),
+  )
+  .handler(async ({ data }) => {
+    const [{ ChangePlanner }, { store }] = await Promise.all([
+      import("./draft/change.server"),
+      services(),
+    ]);
+    return new ChangePlanner(store).propose(data.projectId, data.text);
+  });
+
+/** Step 2: the author approved the list; rebuild the draft with the change applied. */
+export const applyStoryChange = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => project.extend({ changeId: z.string().uuid() }).parse(input))
+  .handler(async ({ data }) => {
+    const { store, builder } = await services();
+    const latest = await store.latestComplete(data.projectId);
+    if (!latest) throw new Error("Build a draft first.");
+    const { draft: _body, ...version } = await builder.start(
+      data.projectId,
+      latest.format,
+      data.changeId,
+    );
+    return version;
+  });
+
+export const discardStoryChange = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => project.extend({ changeId: z.string().uuid() }).parse(input))
+  .handler(async ({ data }) => {
+    const [{ ChangePlanner }, { store }] = await Promise.all([
+      import("./draft/change.server"),
+      services(),
+    ]);
+    await new ChangePlanner(store).discard(data.projectId, data.changeId);
+    return { ok: true };
+  });
+
 export const buildStoryDraft = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => project.extend({ format: z.enum(storyFormats) }).parse(input))
   .handler(async ({ data }) => {

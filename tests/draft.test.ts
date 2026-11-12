@@ -11,6 +11,7 @@ import {
   type WireDraft,
 } from "../src/lib/draft/model";
 import { diffDrafts } from "../src/lib/draft/diff";
+import { ChangePlanner } from "../src/lib/draft/change.server";
 import { buildMemory, short } from "../src/lib/draft/memory";
 import { buildDraftInput, DraftBuilder } from "../src/lib/draft/build.server";
 import { DraftConflict, DraftStore } from "../src/lib/draft/store.server";
@@ -266,3 +267,66 @@ test("memory layers grow with resolution and always keep the author's words", ()
   assert.equal(short("First one. Second one.", 160), "First one.");
   assert.ok(short("x".repeat(500), 50).length <= 50);
 });
+
+test(
+  "a fundamental change is analysed first and only rebuilt after approval",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const database = client.db(`storymatic_change_test_${randomUUID().replaceAll("-", "")}`);
+    const projectId = randomUUID();
+    try {
+      await client.connect();
+      await database
+        .collection("projects")
+        .insertOne({ id: projectId, owner_id: "local", deleted_at: null, title: "Flood" });
+      const store = new DraftStore(database);
+      const inputs: string[] = [];
+      const builder = new DraftBuilder(store, async (_system, input) => {
+        inputs.push(input);
+        return wire();
+      });
+      const impact = {
+        summary: "Mara no longer lies.",
+        keeps: "Elena and the flood stay.",
+        impacts: [
+          { section: "Secrets", label: "The delayed warning", action: "remove", why: "No delay." },
+        ],
+      };
+      const planner = new ChangePlanner(store, async () => impact);
+
+      await assert.rejects(planner.propose(projectId, "Mara never lied"), /Build a draft first/);
+      await store.addTalk(projectId, randomUUID(), AUTHOR);
+      await builder.buildNow(projectId, "film");
+
+      const proposal = await planner.propose(projectId, "Mara never lied: she lost the key.");
+      assert.equal(proposal.status, "proposed");
+      assert.equal(proposal.basedOnVersion, 1);
+      assert.equal((await store.listVersions(projectId)).length, 1, "analysis builds nothing");
+      assert.equal((await store.listTalk(projectId)).length, 1, "and saves no words yet");
+
+      const second = await builder.buildNow(projectId, "film", proposal.id);
+      assert.equal(second.version, 2);
+      assert.equal(second.status, "complete");
+      assert.match(inputs.at(-1)!, /APPROVED CHANGE[\s\S]*Mara never lied: she lost the key\./);
+      assert.match(inputs.at(-1)!, /The delayed warning/);
+      assert.equal((await store.getChange(projectId, proposal.id))?.status, "applied");
+      assert.ok(
+        (await store.authorSources(projectId)).some((s) => s.text.includes("she lost the key")),
+        "the change is kept verbatim as the author's words",
+      );
+      await assert.rejects(builder.buildNow(projectId, "film", proposal.id), DraftConflict);
+
+      const stale = await planner.propose(projectId, "Elena is the lock keeper.");
+      await builder.buildNow(projectId, "film"); // the draft moves on: version 3
+      await assert.rejects(builder.buildNow(projectId, "film", stale.id), /changed since/);
+
+      const dropped = await planner.propose(projectId, "Never mind this one.");
+      await planner.discard(projectId, dropped.id);
+      await assert.rejects(builder.buildNow(projectId, "film", dropped.id), DraftConflict);
+    } finally {
+      await database.dropDatabase();
+      await client.close();
+    }
+  },
+);
