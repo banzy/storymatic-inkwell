@@ -12,6 +12,7 @@ import {
 } from "../src/lib/draft/model";
 import { diffDrafts } from "../src/lib/draft/diff";
 import { ChangePlanner } from "../src/lib/draft/change.server";
+import { unitBrief } from "../src/lib/draft/brief";
 import { buildMemory, short } from "../src/lib/draft/memory";
 import { buildDraftInput, DraftBuilder } from "../src/lib/draft/build.server";
 import { DraftConflict, DraftStore } from "../src/lib/draft/store.server";
@@ -324,6 +325,118 @@ test(
       const dropped = await planner.propose(projectId, "Never mind this one.");
       await planner.discard(projectId, dropped.id);
       await assert.rejects(builder.buildNow(projectId, "film", dropped.id), DraftConflict);
+    } finally {
+      await database.dropDatabase();
+      await client.close();
+    }
+  },
+);
+
+test("a unit brief for Draften carries scenes, viewpoint, knowledge and the secrets to protect", () => {
+  const draft = verifyOrigins(toStoryDraft(wire()), AUTHOR);
+  const brief = unitBrief(draft, "chapter 1: high water", "novel");
+  assert.match(brief, /^# The Flood Ledger — Chapter 1: High Water/);
+  assert.match(brief, /This is the opening\./);
+  assert.match(brief, /### 1\. The gate[\s\S]*Viewpoint: Elena/);
+  assert.match(brief, /do not reveal yet: Elena does not know about the delay\./);
+  assert.match(brief, /## Plots in play[\s\S]*The key/);
+  assert.doesNotMatch(brief, /\n\n\n/);
+  assert.throws(() => unitBrief(draft, "Chapter 99", "novel"), /No unit called/);
+});
+
+test(
+  "the draft learns from written pages only through updates the author ticks",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const database = client.db(`storymatic_learn_test_${randomUUID().replaceAll("-", "")}`);
+    const projectId = randomUUID();
+    try {
+      await client.connect();
+      await database
+        .collection("projects")
+        .insertOne({ id: projectId, owner_id: "local", deleted_at: null, title: "Flood" });
+      const store = new DraftStore(database);
+      const inputs: string[] = [];
+      const builder = new DraftBuilder(store, async (_system, input) => {
+        inputs.push(input);
+        return wire();
+      });
+      const readInputs: string[] = [];
+      const planner = new ChangePlanner(store, async (_system, input) => {
+        readInputs.push(input);
+        return {
+          summary: "Elena is braver on the page.",
+          keeps: "The flood.",
+          impacts: [
+            { section: "Characters", label: "Elena", action: "rework", why: "She opens the gate." },
+            {
+              section: "Characters",
+              label: "Mara",
+              action: "diverges",
+              why: "She laughs. Growth?",
+            },
+          ],
+        };
+      });
+      await store.addTalk(projectId, randomUUID(), AUTHOR);
+      await builder.buildNow(projectId, "novel");
+      await assert.rejects(planner.learn(projectId), /Nothing is written/);
+
+      const [early, late] = [randomUUID(), randomUUID()];
+      await database.collection("chapters").insertMany([
+        { id: late, project_id: projectId, position: 2, title: "Two", deleted_at: null },
+        { id: early, project_id: projectId, position: 1, title: "One", deleted_at: null },
+      ]);
+      await database.collection("scenes").insertMany([
+        {
+          id: randomUUID(),
+          project_id: projectId,
+          chapter_id: late,
+          position: 1,
+          title: "B",
+          plain_text: "Later page.",
+          deleted_at: null,
+        },
+        {
+          id: randomUUID(),
+          project_id: projectId,
+          chapter_id: early,
+          position: 1,
+          title: "A",
+          plain_text: "Elena opened the gate herself.",
+          deleted_at: null,
+        },
+        {
+          id: randomUUID(),
+          project_id: projectId,
+          chapter_id: early,
+          position: 2,
+          title: "Empty",
+          plain_text: "",
+          deleted_at: null,
+        },
+      ]);
+
+      const proposal = await planner.learn(projectId);
+      assert.equal(proposal.kind, "learned");
+      assert.match(proposal.text, /Read 2 written scenes/);
+      assert.match(
+        readInputs.at(-1)!,
+        /One · A ---\nElena opened the gate herself\.[\s\S]*Two · B/,
+      );
+
+      await assert.rejects(builder.buildNow(projectId, "novel", proposal.id, []), /at least one/);
+      const next = await builder.buildNow(projectId, "novel", proposal.id, [0, 0, 7]);
+      assert.equal(next.status, "complete");
+      assert.match(inputs.at(-1)!, /LEARNED FROM THE WRITTEN PAGES[\s\S]*She opens the gate/);
+      assert.doesNotMatch(inputs.at(-1)!, /She laughs/, "unticked items are not applied");
+      assert.deepEqual((await store.getChange(projectId, proposal.id))?.approved, [0]);
+      assert.equal(
+        (await store.authorSources(projectId)).length,
+        1,
+        "what Storymatic read is not recorded as the author's words",
+      );
     } finally {
       await database.dropDatabase();
       await client.close();

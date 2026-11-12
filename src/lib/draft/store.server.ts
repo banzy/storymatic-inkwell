@@ -13,6 +13,8 @@ import {
 export class DraftConflict extends Error {}
 
 /** One piece of the author's own words, wherever it was said. */
+export type WrittenScene = { id: string; chapter: string; title: string; text: string };
+
 export type AuthorSource = { id: string; text: string; createdAt: string };
 
 /**
@@ -94,9 +96,41 @@ export class DraftStore {
   }
 
   /** Moves a proposal out of "proposed" exactly once; returns false if it already moved. */
-  async settleChange(id: string, status: "applied" | "discarded") {
-    const result = await this.changes.updateOne({ id, status: "proposed" }, { $set: { status } });
+  async settleChange(id: string, status: "applied" | "discarded", approved?: number[]) {
+    const result = await this.changes.updateOne(
+      { id, status: "proposed" },
+      { $set: approved ? { status, approved } : { status } },
+    );
     return result.modifiedCount === 1;
+  }
+
+  /** The pages written so far in Manuscript (by the author or, later, by Draften), in order. */
+  async writtenScenes(projectId: string): Promise<WrittenScene[]> {
+    const chapters = await this.database
+      .collection("chapters")
+      .find({ project_id: projectId, deleted_at: null })
+      .sort({ position: 1 })
+      .toArray();
+    const scenes = await this.database
+      .collection("scenes")
+      .find({ project_id: projectId, deleted_at: null, plain_text: { $nin: ["", null] } })
+      .sort({ position: 1 })
+      .toArray();
+    const order = new Map(chapters.map((chapter, index) => [String(chapter["id"]), index]));
+    const titles = new Map(chapters.map((c) => [String(c["id"]), String(c["title"] ?? "")]));
+    return scenes
+      .filter((scene) => order.has(String(scene["chapter_id"])))
+      .sort(
+        (a, b) =>
+          order.get(String(a["chapter_id"]))! - order.get(String(b["chapter_id"]))! ||
+          Number(a["position"]) - Number(b["position"]),
+      )
+      .map((scene) => ({
+        id: String(scene["id"]),
+        chapter: titles.get(String(scene["chapter_id"])) ?? "",
+        title: String(scene["title"] ?? ""),
+        text: String(scene["plain_text"]),
+      }));
   }
 
   /** Version list without draft bodies, newest first. */

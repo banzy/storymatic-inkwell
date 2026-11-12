@@ -63,7 +63,14 @@ export const proposeStoryChange = createServerFn({ method: "POST" })
 
 /** Step 2: the author approved the list; rebuild the draft with the change applied. */
 export const applyStoryChange = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => project.extend({ changeId: z.string().uuid() }).parse(input))
+  .inputValidator((input: unknown) =>
+    project
+      .extend({
+        changeId: z.string().uuid(),
+        approved: z.array(z.number().int().nonnegative()).max(80).optional(),
+      })
+      .parse(input),
+  )
   .handler(async ({ data }) => {
     const { store, builder } = await services();
     const latest = await store.latestComplete(data.projectId);
@@ -72,8 +79,20 @@ export const applyStoryChange = createServerFn({ method: "POST" })
       data.projectId,
       latest.format,
       data.changeId,
+      data.approved,
     );
     return version;
+  });
+
+/** Bottom-up: read the written Manuscript scenes and propose what the draft should learn. */
+export const learnFromWrittenScenes = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => project.parse(input))
+  .handler(async ({ data }) => {
+    const [{ ChangePlanner }, { store }] = await Promise.all([
+      import("./draft/change.server"),
+      services(),
+    ]);
+    return new ChangePlanner(store).learn(data.projectId);
   });
 
 export const discardStoryChange = createServerFn({ method: "POST" })

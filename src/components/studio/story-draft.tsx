@@ -5,6 +5,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode 
 import { ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { impactLabels, type ChangeProposal } from "@/lib/draft/change";
+import { unitBrief } from "@/lib/draft/brief";
 import { diffDrafts, type DraftChange } from "@/lib/draft/diff";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -12,6 +13,7 @@ import {
   applyStoryChange,
   buildStoryDraft,
   discardStoryChange,
+  learnFromWrittenScenes,
   proposeStoryChange,
   getStoryDraftOverview,
   getStoryDraftVersion,
@@ -411,29 +413,62 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** Change the fundamental: describe a change, review its consequences, then apply it. */
-function ChangeTheStory({ projectId, disabled }: { projectId: string; disabled: boolean }) {
+type ProposalMode = "change" | "learn";
+
+/**
+ * Top-down ("change"): the author describes a fundamental change and reviews its consequences.
+ * Bottom-up ("learn"): Storymatic reads the written Manuscript pages and proposes what the draft
+ * should learn; the author picks which updates to keep. Nothing is rebuilt until approved.
+ */
+function ProposalPanel({
+  projectId,
+  disabled,
+  mode,
+}: {
+  projectId: string;
+  disabled: boolean;
+  mode: ProposalMode;
+}) {
   const client = useQueryClient();
   const propose = useServerFn(proposeStoryChange);
+  const learn = useServerFn(learnFromWrittenScenes);
   const apply = useServerFn(applyStoryChange);
   const discard = useServerFn(discardStoryChange);
   const [text, setText] = useState("");
   const [proposal, setProposal] = useState<ChangeProposal | null>(null);
+  const [chosen, setChosen] = useState<Set<number>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const refresh = () => void client.invalidateQueries({ queryKey: ["story-draft", projectId] });
   const fail = (reason: unknown) =>
     setError(reason instanceof Error ? reason.message : "That didn't finish. Nothing changed.");
+  const learning = mode === "learn";
 
   const analyse = useMutation({
-    mutationFn: () => propose({ data: { projectId, text } }),
+    mutationFn: () =>
+      learning ? learn({ data: { projectId } }) : propose({ data: { projectId, text } }),
     onSuccess: (result) => {
       setProposal(result);
+      // Learned updates start selected, except open questions (growth or mistake?).
+      setChosen(
+        new Set(
+          result.impact.impacts.flatMap((item, index) =>
+            item.action === "diverges" ? [] : [index],
+          ),
+        ),
+      );
       setError(null);
     },
     onError: fail,
   });
   const accept = useMutation({
-    mutationFn: (changeId: string) => apply({ data: { projectId, changeId } }),
+    mutationFn: (changeId: string) =>
+      apply({
+        data: {
+          projectId,
+          changeId,
+          ...(learning ? { approved: [...chosen].sort((a, b) => a - b) } : {}),
+        },
+      }),
     onSuccess: () => {
       setProposal(null);
       setText("");
@@ -448,37 +483,60 @@ function ChangeTheStory({ projectId, disabled }: { projectId: string; disabled: 
     onError: fail,
   });
   const busy = analyse.isPending || accept.isPending || reject.isPending;
+  const toggle = (index: number) =>
+    setChosen((current) => {
+      const next = new Set(current);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
 
   return (
     <details className="rounded-md border border-border px-4 py-3">
       <summary className="cursor-pointer text-sm font-semibold">
-        Change something fundamental
+        {learning ? "Learn from the written pages" : "Change something fundamental"}
         <span className="ml-2 font-normal text-muted-foreground">
-          a motive, an identity, the ending
+          {learning
+            ? "what the scenes in Manuscript show about the story"
+            : "a motive, an identity, the ending"}
         </span>
       </summary>
       <div className="mt-3 space-y-3">
         {!proposal && (
           <>
-            <label htmlFor="story-change" className="sr-only">
-              The change you want
-            </label>
-            <Textarea
-              id="story-change"
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              rows={3}
-              placeholder="For example: the killer is actually the sister, and the ending is now a trial."
-              disabled={busy || disabled}
-            />
+            {learning ? (
+              <p className="text-sm text-muted-foreground">
+                Storymatic reads every scene written in Manuscript and lists what the draft should
+                learn from it: how characters actually behave, what has moved, and moments that may
+                be growth or a mistake. You choose what to keep.
+              </p>
+            ) : (
+              <>
+                <label htmlFor="story-change" className="sr-only">
+                  The change you want
+                </label>
+                <Textarea
+                  id="story-change"
+                  value={text}
+                  onChange={(event) => setText(event.target.value)}
+                  rows={3}
+                  placeholder="For example: the killer is actually the sister, and the ending is now a trial."
+                  disabled={busy || disabled}
+                />
+              </>
+            )}
             <Button
               type="button"
-              disabled={busy || disabled || text.trim().length < 3}
+              disabled={busy || disabled || (!learning && text.trim().length < 3)}
               onClick={() => analyse.mutate()}
             >
               {analyse.isPending
-                ? "Working out the consequences…"
-                : "Show me what this would change"}
+                ? learning
+                  ? "Reading the written scenes…"
+                  : "Working out the consequences…"
+                : learning
+                  ? "Read the written scenes"
+                  : "Show me what this would change"}
             </Button>
             {disabled && (
               <p className="text-xs text-muted-foreground">
@@ -489,32 +547,72 @@ function ChangeTheStory({ projectId, disabled }: { projectId: string; disabled: 
         )}
         {proposal && (
           <div className="space-y-3">
-            <p className="whitespace-pre-wrap text-sm italic">“{proposal.text}”</p>
+            <p className="whitespace-pre-wrap text-sm italic">
+              {learning ? proposal.text : `“${proposal.text}”`}
+            </p>
             <p className="text-sm leading-relaxed">{proposal.impact.summary}</p>
             {proposal.impact.impacts.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Nothing else in the draft breaks.</p>
+              <p className="text-sm text-muted-foreground">
+                {learning
+                  ? "The written pages agree with the draft. Nothing to learn yet."
+                  : "Nothing else in the draft breaks."}
+              </p>
             ) : (
               <ul className="space-y-1.5 text-sm">
-                {proposal.impact.impacts.map((item, index) => (
-                  <li key={index}>
-                    <span className="mr-2 rounded border border-border px-1.5 py-0.5 text-xs font-semibold">
-                      {impactLabels[item.action]}
-                    </span>
-                    <span className="text-muted-foreground">{item.section}: </span>
-                    {item.label}
-                    <span className="block pl-1 text-xs text-muted-foreground">{item.why}</span>
-                  </li>
-                ))}
+                {proposal.impact.impacts.map((item, index) => {
+                  const body = (
+                    <>
+                      <span className="mr-2 rounded border border-border px-1.5 py-0.5 text-xs font-semibold">
+                        {impactLabels[item.action]}
+                      </span>
+                      <span className="text-muted-foreground">{item.section}: </span>
+                      {item.label}
+                      <span className="block pl-1 text-xs text-muted-foreground">{item.why}</span>
+                    </>
+                  );
+                  return (
+                    <li key={index}>
+                      {learning ? (
+                        <label className="flex cursor-pointer items-start gap-2">
+                          <input
+                            type="checkbox"
+                            className="mt-1"
+                            checked={chosen.has(index)}
+                            onChange={() => toggle(index)}
+                            disabled={busy}
+                          />
+                          <span>{body}</span>
+                        </label>
+                      ) : (
+                        body
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
+            )}
+            {learning && proposal.impact.impacts.some((item) => item.action === "diverges") && (
+              <p className="text-xs text-muted-foreground">
+                Tick a “growth or mistake?” item if the page is right and the draft should follow
+                it. Leave it unticked if the page is the mistake.
+              </p>
             )}
             {proposal.impact.keeps && (
               <p className="text-xs text-muted-foreground">
-                Stays as it is: {proposal.impact.keeps}
+                {learning ? "Confirmed by the pages" : "Stays as it is"}: {proposal.impact.keeps}
               </p>
             )}
             <div className="flex flex-wrap gap-2">
-              <Button type="button" disabled={busy} onClick={() => accept.mutate(proposal.id)}>
-                {accept.isPending ? "Starting the new version…" : "Apply and build a new version"}
+              <Button
+                type="button"
+                disabled={busy || (learning && chosen.size === 0)}
+                onClick={() => accept.mutate(proposal.id)}
+              >
+                {accept.isPending
+                  ? "Starting the new version…"
+                  : learning
+                    ? `Apply ${chosen.size} ${chosen.size === 1 ? "update" : "updates"} and build a new version`
+                    : "Apply and build a new version"}
               </Button>
               <Button
                 type="button"
@@ -522,7 +620,7 @@ function ChangeTheStory({ projectId, disabled }: { projectId: string; disabled: 
                 disabled={busy}
                 onClick={() => reject.mutate(proposal.id)}
               >
-                Not this
+                {learning ? "Keep the draft as it is" : "Not this"}
               </Button>
             </div>
           </div>
@@ -534,6 +632,39 @@ function ChangeTheStory({ projectId, disabled }: { projectId: string; disabled: 
         )}
       </div>
     </details>
+  );
+}
+
+/** Copies one unit's scene brief, the hand-off Draften writes the prose from. */
+function CopyBrief({
+  draft,
+  unit,
+  format,
+}: {
+  draft: StoryDraft;
+  unit: string;
+  format: StoryFormat;
+}) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  return (
+    <button
+      type="button"
+      className="mt-2 text-xs font-medium text-primary underline-offset-2 hover:underline"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(unitBrief(draft, unit, format));
+          setState("copied");
+        } catch {
+          setState("failed");
+        }
+      }}
+    >
+      {state === "copied"
+        ? "Brief copied"
+        : state === "failed"
+          ? "Couldn't copy; try again"
+          : "Copy scene brief for Draften"}
+    </button>
   );
 }
 
@@ -707,11 +838,14 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
           </div>
         </header>
 
-        <ChangeTheStory
-          key={meta.version}
-          projectId={projectId}
-          disabled={shown !== complete[0]?.version || isBuilding(latest, now)}
-        />
+        {(["change", "learn"] as const).map((mode) => (
+          <ProposalPanel
+            key={`${mode}-${meta.version}`}
+            mode={mode}
+            projectId={projectId}
+            disabled={shown !== complete[0]?.version || isBuilding(latest, now)}
+          />
+        ))}
 
         {basedOn !== null && previous.data?.draft && (
           <WhatChanged from={basedOn} before={previous.data.draft} after={draft} />
@@ -862,6 +996,7 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
                   <h3 className="font-serif text-2xl">{unit.title}</h3>
                   {unit.summary && <p className="mt-1 text-sm leading-relaxed">{unit.summary}</p>}
                 </Origined>
+                <CopyBrief draft={draft} unit={unit.title} format={meta.format} />
                 <ol className="mt-4 space-y-4 border-l border-border pl-5">
                   {unit.scenes.map((scene, sceneIndex) => (
                     <li key={sceneIndex}>

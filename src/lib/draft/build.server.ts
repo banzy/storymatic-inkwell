@@ -86,7 +86,12 @@ export function buildDraftInput(
     parts.push(
       `PREVIOUS DRAFT (the current version of the story). Build the new version from it: keep everything that still fits the author's words, especially elements the author said; refine and extend where the author has said more; change only what new words contradict or what no longer holds together. Re-mark origins against the author's words.\n${JSON.stringify(previous)}`,
     );
-  if (change)
+  if (change?.kind === "learned") {
+    const approved = (change.approved ?? []).flatMap((i) => change.impact.impacts[i] ?? []);
+    parts.push(
+      `LEARNED FROM THE WRITTEN PAGES. Storymatic read the scenes written so far (${change.text}) and the author approved exactly these updates to the draft:\n${JSON.stringify(approved)}\n\nApply them in every place they reach, as if the author had said them; for a "diverges" item, the author's approval means the page is right and the draft must follow it. Keep everything else exactly as in the previous draft, including its origins and quotes. Re-check secrets and who-knows-what in every scene affected. Mark learned elements "deduced".`,
+    );
+  } else if (change)
     parts.push(
       `APPROVED CHANGE. The author decided this after reviewing its consequences. It is final and overrides the earlier words and the previous draft wherever they disagree:\n${change.text}\n\nThe author approved exactly this list of consequences:\n${JSON.stringify(change.impact)}\n\nRework, remove or add what the list says, in every place it touches. Keep everything else exactly as in the previous draft, including its origins and quotes. Re-check secrets and who-knows-what in every scene the change reaches.`,
     );
@@ -116,20 +121,25 @@ export class DraftBuilder {
   ) {}
 
   /** Records a new version and returns it at once; the build itself continues in the background. */
-  async start(projectId: string, format: StoryFormat, changeId?: string) {
-    const { version, run } = await this.prepare(projectId, format, changeId);
+  async start(projectId: string, format: StoryFormat, changeId?: string, approved?: number[]) {
+    const { version, run } = await this.prepare(projectId, format, changeId, approved);
     void run();
     return version;
   }
 
   /** Same as start, but waits for the build to finish. Used by tests and scripts. */
-  async buildNow(projectId: string, format: StoryFormat, changeId?: string) {
-    const { version, run } = await this.prepare(projectId, format, changeId);
+  async buildNow(projectId: string, format: StoryFormat, changeId?: string, approved?: number[]) {
+    const { version, run } = await this.prepare(projectId, format, changeId, approved);
     await run();
     return (await this.store.getVersion(projectId, version.version)) as DraftVersion;
   }
 
-  private async prepare(projectId: string, format: StoryFormat, changeId?: string) {
+  private async prepare(
+    projectId: string,
+    format: StoryFormat,
+    changeId?: string,
+    approved?: number[],
+  ) {
     await this.store.project(projectId);
     let change: ChangeProposal | null = null;
     if (changeId) {
@@ -141,10 +151,18 @@ export class DraftBuilder {
         throw new DraftConflict(
           "The draft changed since this was analysed. Ask for the change again.",
         );
+      if (change.kind === "learned") {
+        const count = change.impact.impacts.length;
+        const valid = [...new Set(approved ?? [])]
+          .filter((i) => Number.isInteger(i) && i >= 0 && i < count)
+          .sort((a, b) => a - b);
+        if (!valid.length) throw new DraftConflict("Choose at least one update to apply.");
+        change = { ...change, approved: valid };
+      }
     }
     const sources = await this.store.authorSources(projectId);
     // The change is the author's own decision: it is read as their words and saved with them.
-    if (change)
+    if (change && change.kind !== "learned")
       sources.push({ id: change.id, text: change.text, createdAt: new Date().toISOString() });
     const characters = sources.reduce((sum, source) => sum + source.text.length, 0);
     if (!characters)
@@ -163,11 +181,11 @@ export class DraftBuilder {
       basedOnVersion: previous?.version ?? null,
     });
     if (change) {
-      if (!(await this.store.settleChange(change.id, "applied"))) {
+      if (!(await this.store.settleChange(change.id, "applied", change.approved))) {
         await this.store.fail(version.id, "That change was already applied or discarded.");
         throw new DraftConflict("That change was already applied or discarded.");
       }
-      await this.store.addTalk(projectId, change.id, change.text);
+      if (change.kind !== "learned") await this.store.addTalk(projectId, change.id, change.text);
     }
     const run = async () => {
       try {

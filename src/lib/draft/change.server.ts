@@ -19,6 +19,29 @@ List the consequences so the author can approve them before anything is rebuilt:
 - keeps: one or two sentences naming the most important things that stay exactly as they are.
 Write in the language of the draft.`;
 
+export const LEARN_PROMPT = `You are Storymatic. The author has a complete draft of their story, and some scenes have now
+been written as real pages. Written pages are more detailed than the draft, and they show who the characters
+really are through what they do and say. Your job is to say what the draft should learn from them.
+
+Report, as impacts:
+- rework: an element of the draft that the written pages refine or contradict in a way that reads as
+  deliberate growth (a character who keeps behaving a certain way, a relationship that has turned, a plot that
+  has moved). why = what the pages show, with a short concrete example from them.
+- add: something the pages establish that the draft lacks (a new person who matters, a new thread, a secret).
+- remove: only if the pages clearly make an element impossible.
+- diverges: a single moment that goes against the draft and could be either growth or a mistake in the text.
+  why = what the draft says, what the page does, and the question to ask the author.
+Do not report style, prose quality or tiny details. Do not report anything the pages simply confirm.
+section is one of: Premise, Ending, Themes, Characters, Relationships, World, Plots, Secrets, Structure, Scenes.
+label is the exact title of the element in the draft (a character's name, a plot or secret title, a unit title);
+for "add", the title the new element should have.
+summary: two or three sentences on what the written pages teach about the story.
+keeps: one or two sentences on what the pages confirm.
+Write in the language of the draft.`;
+
+/** Upper bound on written pages read in one learning pass. */
+export const MAX_WRITTEN_CHARACTERS = 600_000;
+
 export type ImpactGenerator = (system: string, input: string) => Promise<unknown>;
 
 export const generateImpact: ImpactGenerator = (system, input) =>
@@ -54,6 +77,45 @@ export class ChangePlanner {
       id: randomUUID(),
       projectId,
       text,
+      status: "proposed",
+      basedOnVersion: latest.version,
+      model: activeModel(),
+      createdAt: new Date().toISOString(),
+      impact: parsed.data,
+    };
+    await this.store.saveChange(proposal);
+    return proposal;
+  }
+
+  /** Reads the written scenes and proposes what the draft should learn. Nothing is rebuilt yet. */
+  async learn(projectId: string): Promise<ChangeProposal> {
+    await this.store.project(projectId);
+    const latest = await this.store.latestComplete(projectId);
+    if (!latest?.draft)
+      throw new DraftConflict("Build a draft first, then it can learn from pages.");
+    const scenes = await this.store.writtenScenes(projectId);
+    const characters = scenes.reduce((sum, scene) => sum + scene.text.length, 0);
+    if (!characters)
+      throw new DraftConflict(
+        "Nothing is written in Manuscript yet, so there is nothing to learn.",
+      );
+    if (characters > MAX_WRITTEN_CHARACTERS)
+      throw new DraftConflict("The written pages are longer than one learning pass can read yet.");
+    const pages = scenes
+      .map((scene) => `--- ${scene.chapter} · ${scene.title} ---\n${scene.text}`)
+      .join("\n\n");
+    const raw = await this.generate(
+      LEARN_PROMPT,
+      `CURRENT DRAFT (version ${latest.version}):\n${JSON.stringify(latest.draft)}\n\nWRITTEN SCENES (all of them, in order):\n${pages}`,
+    );
+    const parsed = impactSchema.safeParse(raw);
+    if (!parsed.success)
+      throw new Error("The reading came back incomplete. Nothing changed; try again.");
+    const proposal: ChangeProposal = {
+      id: randomUUID(),
+      projectId,
+      kind: "learned",
+      text: `Read ${scenes.length} written ${scenes.length === 1 ? "scene" : "scenes"} (${characters.toLocaleString("en")} characters, all of them) from Manuscript.`,
       status: "proposed",
       basedOnVersion: latest.version,
       model: activeModel(),
