@@ -1,6 +1,7 @@
 import { activeModel, generateStructuredResponse } from "../engine/provider.server";
 import {
   allElements,
+  draftCompletenessErrors,
   ELEMENT_FIELD_GUIDE,
   resolution,
   STORY_DRAFT_JSON_SCHEMA,
@@ -196,6 +197,9 @@ export class DraftBuilder {
         const parsed = wireDraftSchema.safeParse(raw);
         if (!parsed.success)
           throw new Error("The draft came back incomplete. Your words are saved; build again.");
+        const problems = draftCompletenessErrors(parsed.data);
+        if (problems.length)
+          throw new Error(`The draft came back incomplete: ${problems.join("; ")}. Your words are saved; build again.`);
         const authorWords = sources.map((source) => source.text).join("\n\n");
         const typed = toStoryDraft(parsed.data);
         const draft = verifyOrigins(typed, authorWords);

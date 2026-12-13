@@ -1,6 +1,6 @@
 # Storymatic direction — draft first, refine in harmonics
 
-Date: 11 November 2026
+Revised 13 December 2026
 Status: current product direction. It replaces the bit-by-bit approach in the [master plan](STORYMATIC_MASTER_PLAN.md) and [backlog](STORYMATIC_IMPLEMENTATION_BACKLOG.md), which remain as reference for ideas that still apply (creative authority, secrets and viewpoint, evidence from prose).
 
 ## 1. The idea
@@ -67,18 +67,20 @@ Draften is the author's AI-powered word processor, and it writes and assists the
 - What the characters and the reader know.
 - What must not be revealed yet.
 
-That gives Draften enough to write from. The prose Draften writes comes back to Storymatic so characters can learn from what they actually did. Storymatic should not invest in paragraph-, page- or chapter-level writing tools. Those tools come from Draften's core, extracted into Manuscript (`docs/DRAFTEN_CORE_PLAN.md`).
+That gives Draften enough to write from. The prose Draften writes comes back to Storymatic so characters can learn from what they actually did. Storymatic should not invest in paragraph-, page- or chapter-level writing tools. The [Draften core plan](DRAFTEN_CORE_PLAN.md) describes how to bring those tools into Manuscript while leaving Draften itself unchanged.
 
-## 6. Build order
+## 6. What works today
 
-0. **The AI works.** Done 11 Nov 2026: the engine uses Claude when `ANTHROPIC_API_KEY` is set and OpenAI otherwise.
-1. **Talk → complete draft.** First version built 11 Nov 2026 (`src/lib/draft/`, Develop and Book views). The author talks or pastes without a length limit and presses one button. The whole story arrives at low resolution, with every element marked by origin, and the author chooses the format (book, film or series). This replaces approving proposals one by one.
-2. **Add a harmonic.** Each new conversation refines the whole draft. Each session saves a version so the author can go back. The app shows what changed and where the story is still blurry. The memory layers from section 4 are built here. _Status 11 Nov 2026: what changed (`diff.ts`) and the three memory layers (`memory.ts`: fundamental, summary, focus around one unit, with the author's own words always included) exist and are tested. Nothing calls the layers yet; step 3 and 4 are their first users, and today's whole-draft build still sends everything._
-3. **Change the fundamental.** A structural change shows its consequences, keeps what's compatible, and reworks what breaks, after the author sees the list. _Built 11 Nov 2026 (`change.ts`, `change.server.ts`, the "Change something fundamental" panel in Book): the author states the change, Storymatic lists what to rework, remove or add and what stays, and only on approval rebuilds a new version with the change as an approved, verbatim author decision. The analysis currently reads the full draft; the memory layers will be used when drafts outgrow the context._
-4. **Learn from details, and hand off to Draften.** Scene plans go out to Draften, prose comes back, and characters update. _First version 12 Nov 2026: Book can copy each unit's scene brief as Markdown (`brief.ts`) for Draften, and "Learn from the written pages" reads every scene written in Manuscript and proposes updates (rework, add, remove, or "growth or mistake?" for a moment that goes against the draft); the author ticks which to apply and a new version is built. Learned updates are marked "deduced", never "said". Next: take Draften's core out of its repo and insert it into Manuscript (Draften itself unchanged), which replaces copy-and-paste; see `docs/DRAFTEN_CORE_PLAN.md`._
+Develop saves typed or pasted input and builds a novel, film or series plan. Book shows completed versions, changes, origins and open questions. Authors can review a fundamental change, copy a Markdown brief for Draften, and select lessons from saved Manuscript pages. The three modes share one project. Older Story Space remains separate.
 
-Deferred until there is a draft worth protecting: background job infrastructure, storage migration and a full archive format. A saved version per session covers safety until then.
+The prototype has no built-in voice capture. Input is capped at 600,000 characters per entry and 1.2 million per build. Builds still send all author input and the previous draft. The three memory layers exist but generation does not use them yet. Earlier versions can be viewed. Restoring one and exporting the whole project still need work.
 
-## 7. How we know it works
+## 7. Build order
 
-After step 1 the author talks for ten minutes about a story they really have in their head and reads the result. The test: **does it feel like their story, even if it's wrong in many places?** Use the synthetic Flood Ledger fixture (`tests/fixtures/storymatic/`) for repeatable checks, and the author's own stories for the real judgment.
+Follow the [current implementation plan](STORYMATIC_IMPLEMENTATION_PLAN.md). Start with one short novel. Prove the first draft reflects the author's intentions, then make revisions predictable and recoverable. Use that foundation for long stories, learning from prose and Draften integration.
+
+## 8. How we know it works
+
+Run the [Flood Ledger scenarios](../tests/fixtures/storymatic/README.md) before and after each relevant change. Record missing author details, unsupported attributions, premature reveals and unrelated edits. Keep automated checks separate from live model results and author feedback.
+
+For the first author session, collect ten minutes of explanation, build the whole plan and ask **“Where does this stop feeling like your story?”** Record the answer before offering suggestions. Add one detail, change one motive and compare the versions together. The milestone passes when the author recognizes the story through the ending, can identify what Storymatic invented and can explain every consequential change without rereading the whole plan.

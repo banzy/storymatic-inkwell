@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { MongoClient } from "mongodb";
 import {
   allElements,
+  draftCompletenessErrors,
   resolution,
   toStoryDraft,
   verifyOrigins,
@@ -95,6 +96,17 @@ test("the flat model output converts to a typed draft without losing scenes", ()
   assert.equal(draft.structure.flatMap((unit) => unit.scenes).length, 2);
 });
 
+test("draft completeness rejects missing essentials and unplaced scenes", () => {
+  const draft = wire();
+  assert.ok(draftCompletenessErrors(draft).some((error) => error.includes("unplaced")));
+  draft.scenes.pop();
+  assert.deepEqual(draftCompletenessErrors(draft), []);
+  draft.elements = draft.elements.filter((element) => element.kind !== "ending");
+  assert.ok(draftCompletenessErrors(draft).some((error) => error.includes("ending")));
+  draft.scenes = [];
+  assert.ok(draftCompletenessErrors(draft).some((error) => error.includes("no scenes")));
+});
+
 test("'you said it' requires an exact quote from the author's words", () => {
   const draft = verifyOrigins(toStoryDraft(wire()), AUTHOR);
   assert.equal(draft.premise.origin, "said");
@@ -154,7 +166,9 @@ test(
       const builder = new DraftBuilder(store, async (_system, input) => {
         inputs.push(input);
         if (fail) throw new Error("The model was unavailable.");
-        return wire();
+        const draft = wire();
+        draft.scenes.pop();
+        return draft;
       });
 
       await assert.rejects(
@@ -285,7 +299,9 @@ test(
       const inputs: string[] = [];
       const builder = new DraftBuilder(store, async (_system, input) => {
         inputs.push(input);
-        return wire();
+        const draft = wire();
+        draft.scenes.pop();
+        return draft;
       });
       const impact = {
         summary: "Mara no longer lies.",
@@ -360,7 +376,9 @@ test(
       const inputs: string[] = [];
       const builder = new DraftBuilder(store, async (_system, input) => {
         inputs.push(input);
-        return wire();
+        const draft = wire();
+        draft.scenes.pop();
+        return draft;
       });
       const readInputs: string[] = [];
       const planner = new ChangePlanner(store, async (_system, input) => {

@@ -96,6 +96,33 @@ export const wireDraftSchema = z
   .strict();
 export type WireDraft = z.infer<typeof wireDraftSchema>;
 
+/** Check required story structure before converting and publishing a draft. */
+export function draftCompletenessErrors(draft: WireDraft): string[] {
+  const errors: string[] = [];
+  for (const kind of ["premise", "ending", "main_plot"] as const) {
+    const matches = draft.elements.filter((element) => element.kind === kind);
+    if (matches.length !== 1 || !matches[0]?.text.trim()) errors.push(`Missing or duplicated ${kind.replace("_", " ")}`);
+  }
+  if (!draft.elements.some((e) => e.kind === "character" && e.title.trim() && e.text.trim()))
+    errors.push("Missing central character");
+  const units = draft.elements.filter((e) => e.kind === "unit");
+  const keys = units.map((unit) => unit.title.trim().toLocaleLowerCase());
+  if (!units.length || units.some((unit) => !unit.title.trim() || !unit.text.trim()) || new Set(keys).size !== keys.length)
+    errors.push("Missing, empty or duplicated story units");
+  const seenUnits = new Set<string>();
+  const seenScenes = new Set<string>();
+  for (const scene of draft.scenes) {
+    const unit = scene.unit.trim().toLocaleLowerCase();
+    const sceneKey = `${unit}\u0000${scene.title.trim().toLocaleLowerCase()}`;
+    if (!keys.includes(unit) || !scene.title.trim() || !scene.summary.trim() || !scene.pov.trim() || !scene.knowledge.trim() || seenScenes.has(sceneKey))
+      errors.push("Incomplete, duplicated or unplaced scene");
+    seenUnits.add(unit);
+    seenScenes.add(sceneKey);
+  }
+  if (keys.some((key) => !seenUnits.has(key))) errors.push("A story unit has no scenes");
+  return [...new Set(errors)];
+}
+
 // JSON schema for structured output. Every property is required; "" means "none".
 const str = { type: "string" };
 const strArray = { type: "array", items: str };
