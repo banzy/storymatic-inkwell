@@ -169,6 +169,10 @@ export class DraftStore {
     );
   }
 
+  async latestVersion(projectId: string): Promise<DraftVersion | null> {
+    return this.versions.findOne({ projectId }, { projection: { _id: 0 }, sort: { version: -1 } });
+  }
+
   async start(input: {
     projectId: string;
     format: StoryFormat;
@@ -176,6 +180,7 @@ export class DraftStore {
     sourceCharacters: number;
     sourceEntries: number;
     basedOnVersion: number | null;
+    retryChange?: ChangeProposal;
   }): Promise<DraftVersion> {
     await this.versions.createIndex({ projectId: 1, version: 1 }, { unique: true });
     const latest = await this.versions.findOne(

@@ -412,6 +412,7 @@ export type TalkEntry = {
 };
 
 export type DraftVersion = {
+  retryChange?: import("./change").ChangeProposal;
   stage?: string;
   stageStartedAt?: string;
   outputCharacters?: number;

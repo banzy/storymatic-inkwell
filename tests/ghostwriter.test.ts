@@ -115,12 +115,10 @@ test("a model cannot attribute an invented restriction to the author", async () 
   );
 });
 
-test("a persistent violation blocks publication after one revision", async () => {
-  const answers = [plan, draft, leak, draft, leak];
-  await assert.rejects(
-    ghostwrite(DRAFT_PROMPT, words, [words], async () => answers.shift()),
-    /unresolved problems/,
-  );
+test("persistent editorial findings remain visible after bounded revisions", async () => {
+  const answers = [plan, draft, leak, draft, leak, draft, leak];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async () => answers.shift());
+  assert.deepEqual(result.editorial.review.violations, leak.violations);
   assert.equal(answers.length, 0);
 });
 
@@ -498,3 +496,62 @@ test("long planning sections are accepted and tentative cuts are not inherited a
   );
   assert.deepEqual(second.editorial.plan.boundaries, []);
 });
+
+test(
+  "retry retains an approved change and its scope after a provider interruption",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_retry_change_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    try {
+      await client.connect();
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "Retry", owner_id: "local", deleted_at: null });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), words);
+      const original = happyVille();
+      const patch = {
+        ...original,
+        scenes: [],
+        elements: original.elements
+          .filter((e) => e.id === "hermann")
+          .map((e) => ({ ...e, desire: "Seek forgiveness." })),
+      };
+      let interrupt = false;
+      const calls: string[] = [];
+      const builder = new DraftBuilder(store, undefined, async ({ schemaName, system }) => {
+        calls.push(schemaName);
+        if (interrupt && schemaName === "storymatic_review") {
+          interrupt = false;
+          throw new Error("offline");
+        }
+        if (schemaName === "storymatic_plan") return plan;
+        if (schemaName === "storymatic_review") return review;
+        return system.includes("TARGETED REVISION") ? patch : original;
+      });
+      assert.equal((await builder.buildNow(projectId, "novel")).status, "complete");
+      const planner = new ChangePlanner(store, async () => ({
+        summary: "Motive",
+        keeps: "Spain",
+        impacts: [{ section: "Characters", label: "Hermann", action: "rework", why: "Motive" }],
+      }));
+      const proposal = await planner.propose(projectId, "Hermann seeks forgiveness.");
+      interrupt = true;
+      assert.equal((await builder.buildNow(projectId, "novel", proposal.id)).status, "failed");
+      const before = calls.length;
+      const retried = await builder.buildNow(projectId, "novel");
+      assert.equal(retried.status, "complete", retried.error ?? "");
+      assert.deepEqual(calls.slice(before), ["storymatic_review"]);
+      assert.equal(
+        retried.draft?.work?.elements.find((e) => e.id === "hermann")?.desire,
+        "Seek forgiveness.",
+      );
+      assert.deepEqual(retried.draft?.work?.scenes, original.scenes);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);

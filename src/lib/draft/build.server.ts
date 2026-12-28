@@ -1,6 +1,7 @@
 import { activeModel, generateStructuredResponse } from "../engine/provider.server";
 import {
   allElements,
+  isStale,
   draftCompletenessErrors,
   ELEMENT_FIELD_GUIDE,
   resolution,
@@ -76,9 +77,7 @@ export function buildDraftInput(
   change: ChangeProposal | null = null,
 ) {
   const words = sources
-    .map(
-      (source, index) => `--- Author, part ${index + 1} (${source.createdAt}) ---\n${source.text}`,
-    )
+    .map((source, index) => `--- Author, part ${index + 1} ---\n${source.text}`)
     .join("\n\n");
   const parts = [
     FORMAT_GUIDE[format],
@@ -135,6 +134,15 @@ export class DraftBuilder {
   ) {
     await this.store.project(projectId);
     let change: ChangeProposal | null = null;
+    const last = await this.store.latestVersion(projectId);
+    const retry =
+      !changeId &&
+      last?.format === format &&
+      last?.retryChange &&
+      (last.status === "failed" || (last.status === "building" && isStale(last)))
+        ? last.retryChange
+        : null;
+    if (retry) change = retry;
     if (changeId) {
       change = await this.store.getChange(projectId, changeId);
       if (!change || change.status !== "proposed")
@@ -155,7 +163,7 @@ export class DraftBuilder {
     }
     const sources = await this.store.authorSources(projectId);
     // The change is the author's own decision: it is read as their words and saved with them.
-    if (change && change.kind !== "learned")
+    if (change && change.kind !== "learned" && !sources.some((source) => source.id === change.id))
       sources.push({ id: change.id, text: change.text, createdAt: new Date().toISOString() });
     const characters = sources.reduce((sum, source) => sum + source.text.length, 0);
     if (!characters)
@@ -172,8 +180,9 @@ export class DraftBuilder {
       sourceCharacters: characters,
       sourceEntries: sources.length,
       basedOnVersion: previous?.version ?? null,
+      ...(change ? { retryChange: change } : {}),
     });
-    if (change) {
+    if (change && !retry) {
       if (!(await this.store.settleChange(change.id, "applied", change.approved))) {
         await this.store.fail(version.id, "That change was already applied or discarded.");
         throw new DraftConflict("That change was already applied or discarded.");

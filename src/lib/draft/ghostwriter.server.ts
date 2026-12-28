@@ -82,7 +82,7 @@ Trace every important reveal in presentation order against actual chronology, ch
 false beliefs and audience access. Check ages, travel, motives, setups and payoffs, abandoned threads,
 false author attribution, unintended changes to earlier material and every boundary including secret
 descriptions, notes, alternatives and questions. A deliberately open mystery is complete.
-List only concrete contradictions, omissions or leaks as violations with precise locations and fixes.
+Be concise. List only concrete contradictions, omissions or leaks as violations with precise locations and fixes. Avoid repeating the story.
 Return [] if none. The working plan is advisory. Do not require its inventions.
 Separately offer up to three surprising, specific creative alternatives outside the draft. For each,
 write an actionable change in the author's voice, its dramatic benefit and what would be lost.
@@ -121,7 +121,7 @@ export async function ghostwrite(
       input: context,
       schemaName: name,
       schema: schemaFor(schema),
-      maxTokens: name === "storymatic_plan" ? 32000 : 16000,
+      maxTokens: 32000,
       effort: "high",
       timeoutMs: 300000,
     });
@@ -180,7 +180,7 @@ export async function ghostwrite(
       : "";
   let fixes: string[] = [];
   let previous = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     await progress(attempt ? "Revising the draft" : "Developing characters, plots and scenes");
     const raw = await request({
       system: common + "\n" + system + "\n" + workGuide + scope,
@@ -230,7 +230,7 @@ export async function ghostwrite(
     if (new Set(review.assessment.map((a) => a.dimension)).size !== 5)
       throw new Error("The editorial review missed a dimension.");
     fixes = review.violations;
-    if (!fixes.length)
+    if (!fixes.length || attempt === 2)
       return { wire, editorial: { plan, review, ...evidence, revised: attempt > 0 } };
   }
   throw new Error(

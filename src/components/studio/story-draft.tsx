@@ -893,6 +893,20 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
           <WhatChanged from={basedOn} before={previous.data.draft} after={draft} />
         )}
 
+        {!!draft.editorial?.review.violations?.length && (
+          <aside role="status" className="space-y-2 rounded-md border border-amber-500 p-4 text-sm">
+            <p className="font-semibold">Editorial issues to review</p>
+            <p>
+              Storymatic completed its revision passes. These findings still need attention and may
+              include suggestions for you to judge.
+            </p>
+            <ul className="list-disc space-y-1 pl-5">
+              {draft.editorial.review.violations.map((issue, index) => (
+                <li key={index}>{issue}</li>
+              ))}
+            </ul>
+          </aside>
+        )}
         {draft.work && <WorkReading key={meta.version} work={draft.work} />}
         {draft.editorial && (
           <details className="space-y-3 rounded-md border border-border p-4 text-sm">
