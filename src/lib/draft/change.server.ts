@@ -68,7 +68,7 @@ export class ChangePlanner {
     if (!latest?.draft) throw new DraftConflict("Build a draft first, then you can change it.");
     const raw = await this.generate(
       IMPACT_PROMPT,
-      `THE CHANGE THE AUTHOR WANTS:\n${text}\n\nCURRENT DRAFT (version ${latest.version}):\n${JSON.stringify(latest.draft)}`,
+      `THE CHANGE THE AUTHOR WANTS:\n${text}\n\nCURRENT DRAFT (version ${latest.version}):\n${JSON.stringify({...latest.draft, editorial: undefined})}`,
     );
     const parsed = impactSchema.safeParse(raw);
     if (!parsed.success)
@@ -106,7 +106,7 @@ export class ChangePlanner {
       .join("\n\n");
     const raw = await this.generate(
       LEARN_PROMPT,
-      `CURRENT DRAFT (version ${latest.version}):\n${JSON.stringify(latest.draft)}\n\nWRITTEN SCENES (all of them, in order):\n${pages}`,
+      `CURRENT DRAFT (version ${latest.version}):\n${JSON.stringify({...latest.draft, editorial: undefined})}\n\nWRITTEN SCENES (all of them, in order):\n${pages}`,
     );
     const parsed = impactSchema.safeParse(raw);
     if (!parsed.success)

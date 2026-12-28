@@ -1,10 +1,9 @@
-import { activeModel, generateStructuredResponse } from "../engine/provider.server";
+import { activeModel } from "../engine/provider.server";
 import {
   allElements,
   draftCompletenessErrors,
   ELEMENT_FIELD_GUIDE,
   resolution,
-  STORY_DRAFT_JSON_SCHEMA,
   toStoryDraft,
   unitLabels,
   wireDraftSchema,
@@ -13,6 +12,7 @@ import {
   type StoryDraft,
   type StoryFormat,
 } from "./model";
+import { ghostwrite } from "./ghostwriter.server";
 import type { ChangeProposal } from "./change";
 import { DraftConflict, DraftStore, type AuthorSource } from "./store.server";
 
@@ -22,11 +22,11 @@ story, at low resolution, so the author never starts from a blank page.
 
 Completeness comes first. Cover the story from beginning to end: premise, ending, characters with arcs,
 relationships, world, the main plot and subplots, secrets, and a full structure with a plan for every scene.
-Invent by default: fill every gap with the most plausible choice that fits what the author said and the
+Invent by default: fill every unintended gap with the most plausible choice that fits what the author said and the
 story's tone. Do not leave a section empty because the author did not mention it. Be bold and specific;
 a concrete wrong guess is more useful to the author than a vague placeholder.
 
-The author's words are fixed points. Everything they said must be honored exactly; you interpolate
+The author’s explicit decisions are fixed points. Separate suggestions from commitments; you interpolate
 between those points. When they contradict themselves or are unsure, choose a working version and keep the
 other possibility (for example as an ending alternative or an open question). Never silently drop it.
 
@@ -85,7 +85,7 @@ export function buildDraftInput(
   ];
   if (previous)
     parts.push(
-      `PREVIOUS DRAFT (the current version of the story). Build the new version from it: keep everything that still fits the author's words, especially elements the author said; refine and extend where the author has said more; change only what new words contradict or what no longer holds together. Re-mark origins against the author's words.\n${JSON.stringify(previous)}`,
+      `PREVIOUS DRAFT (the current version of the story). Build the new version from it: keep everything that still fits the author's words, especially elements the author said; refine and extend where the author has said more; change only what new words contradict or what no longer holds together. Re-mark origins against the author's words.\n${JSON.stringify({ ...previous, editorial: undefined })}`,
     );
   if (change?.kind === "learned") {
     const approved = (change.approved ?? []).flatMap((i) => change.impact.impacts[i] ?? []);
@@ -101,24 +101,13 @@ export function buildDraftInput(
 
 export type DraftGenerator = (system: string, input: string) => Promise<unknown>;
 
-export const generateDraft: DraftGenerator = (system, input) =>
-  generateStructuredResponse({
-    system,
-    input,
-    schemaName: "storymatic_story_draft",
-    schema: STORY_DRAFT_JSON_SCHEMA,
-    maxTokens: 64000,
-    effort: "high",
-    timeoutMs: 15 * 60 * 1000,
-  });
-
 /** Upper bound on the author's words sent in one build (roughly a five-hour explanation is ~300k). */
 export const MAX_SOURCE_CHARACTERS = 1_200_000;
 
 export class DraftBuilder {
   constructor(
     readonly store: DraftStore,
-    readonly generate: DraftGenerator = generateDraft,
+    readonly generate?: DraftGenerator,
   ) {}
 
   /** Records a new version and returns it at once; the build itself continues in the background. */
@@ -190,19 +179,28 @@ export class DraftBuilder {
     }
     const run = async () => {
       try {
-        const raw = await this.generate(
-          DRAFT_PROMPT,
-          buildDraftInput(sources, format, previous?.draft ?? null, change),
-        );
+        const input = buildDraftInput(sources, format, previous?.draft ?? null, change);
+        const { wire: raw, editorial } = this.generate
+          ? { wire: await this.generate(DRAFT_PROMPT, input), editorial: undefined }
+          : await ghostwrite(
+              DRAFT_PROMPT,
+              input,
+              sources.map((source) => source.text),
+              undefined,
+              (stage) => this.store.progress(version.id, stage),
+            );
         const parsed = wireDraftSchema.safeParse(raw);
         if (!parsed.success)
           throw new Error("The draft came back incomplete. Your words are saved; build again.");
         const problems = draftCompletenessErrors(parsed.data);
         if (problems.length)
-          throw new Error(`The draft came back incomplete: ${problems.join("; ")}. Your words are saved; build again.`);
+          throw new Error(
+            `The draft came back incomplete: ${problems.join("; ")}. Your words are saved; build again.`,
+          );
         const authorWords = sources.map((source) => source.text).join("\n\n");
         const typed = toStoryDraft(parsed.data);
         const draft = verifyOrigins(typed, authorWords);
+        if (editorial) draft.editorial = editorial;
         await this.store.complete(version.id, draft, {
           claimed: resolution(allElements(typed)).said,
           confirmed: resolution(allElements(draft)).said,

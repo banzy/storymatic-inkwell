@@ -187,6 +187,14 @@ export class DraftStore {
     return version;
   }
 
+  async progress(id: string, stage: string) {
+    const result = await this.versions.updateOne(
+      { id, status: "building" },
+      { $set: { stage, stageStartedAt: new Date().toISOString() } },
+    );
+    if (!result.matchedCount) throw new DraftConflict("This draft is no longer building.");
+  }
+
   async complete(id: string, draft: StoryDraft, saidCheck: { claimed: number; confirmed: number }) {
     await this.versions.updateOne(
       { id, status: "building" },

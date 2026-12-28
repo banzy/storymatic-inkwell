@@ -36,7 +36,8 @@ type VersionSummary = Omit<DraftVersion, "draft">;
 
 const wordCount = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 const isBuilding = (version: VersionSummary | undefined, now: number) =>
-  version?.status === "building" && now - Date.parse(version.createdAt) < BUILD_TIMEOUT_MS;
+  version?.status === "building" &&
+  now - Date.parse(version.stageStartedAt ?? version.createdAt) < BUILD_TIMEOUT_MS;
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now);
@@ -242,10 +243,11 @@ function BuildStatus({
   if (isBuilding(latest, now))
     return (
       <section role="status" className="rounded-md border border-primary/40 bg-accent/40 p-4">
-        <p className="font-medium">Building version {latest.version} of the whole story…</p>
+        <p className="font-medium">
+          {latest.stage ?? "Building the whole story"} · version {latest.version}…
+        </p>
         <p className="mt-1 text-sm text-muted-foreground">
-          {elapsed(latest.createdAt, now)} so far. A complete draft usually takes a few minutes. You
-          can leave this page; it keeps building.
+          {elapsed(latest.createdAt, now)} so far. You can leave this page; it keeps building.
         </p>
       </section>
     );
@@ -424,7 +426,9 @@ function ProposalPanel({
   projectId,
   disabled,
   mode,
+  suggestions,
 }: {
+  suggestions?: NonNullable<StoryDraft["editorial"]>["review"]["proposals"];
   projectId: string;
   disabled: boolean;
   mode: ProposalMode;
@@ -494,7 +498,11 @@ function ProposalPanel({
   return (
     <details className="rounded-md border border-border px-4 py-3">
       <summary className="cursor-pointer text-sm font-semibold">
-        {learning ? "Learn from the written pages" : "Change something fundamental"}
+        {learning
+          ? "Learn from the written pages"
+          : suggestions?.length
+            ? "Explore Storymatic’s proposals or make a change"
+            : "Change something fundamental"}
         <span className="ml-2 font-normal text-muted-foreground">
           {learning
             ? "what the scenes in Manuscript show about the story"
@@ -512,6 +520,24 @@ function ProposalPanel({
               </p>
             ) : (
               <>
+                {suggestions?.map((idea, index) => (
+                  <div key={index} className="space-y-2 border-b border-border pb-3 text-sm">
+                    <p className="font-medium">{idea.change}</p>
+                    <p>{idea.reason}</p>
+                    <p className="text-muted-foreground">Trade-off — {idea.cost}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || disabled}
+                      onClick={() =>
+                        setText((current) => [current, idea.change].filter(Boolean).join("\n"))
+                      }
+                    >
+                      Add to my proposed change
+                    </Button>
+                  </div>
+                ))}
                 <label htmlFor="story-change" className="sr-only">
                   The change you want
                 </label>
@@ -842,6 +868,7 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
           <ProposalPanel
             key={`${mode}-${meta.version}`}
             mode={mode}
+            suggestions={draft.editorial?.review.proposals ?? []}
             projectId={projectId}
             disabled={shown !== complete[0]?.version || isBuilding(latest, now)}
           />
@@ -849,6 +876,43 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
 
         {basedOn !== null && previous.data?.draft && (
           <WhatChanged from={basedOn} before={previous.data.draft} after={draft} />
+        )}
+
+        {draft.editorial && (
+          <details className="space-y-3 rounded-md border border-border p-4 text-sm">
+            <summary className="cursor-pointer font-semibold">
+              Ghostwriter’s reading{draft.editorial.revised ? " · revised after review" : ""}
+            </summary>
+            <p>{draft.editorial.plan.interpretation}</p>
+            <p>{draft.editorial.plan.dramaticStrategy}</p>
+            {draft.editorial.plan.boundaries.map((item, index) => (
+              <blockquote key={index} className="border-l-2 border-primary pl-3">
+                <p>
+                  {item.kind} — {item.rule}
+                </p>
+                <p className="italic">“{item.quote}”</p>
+              </blockquote>
+            ))}
+            {(
+              [
+                ["Working chronology", draft.editorial.plan.chronology],
+                ["Ideas considered during planning", draft.editorial.plan.inventions],
+                ["Details to verify", draft.editorial.review.research],
+              ] as const
+            ).map(
+              ([title, items]) =>
+                items.length > 0 && (
+                  <div key={title}>
+                    <p className="font-semibold">{title}</p>
+                    <ol className="list-decimal space-y-1 pl-5">
+                      {items.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ol>
+                  </div>
+                ),
+            )}
+          </details>
         )}
 
         {draft.notes && (

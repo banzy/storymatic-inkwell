@@ -3,6 +3,25 @@
 Revised 13 December 2026
 Status: current product direction. It replaces the bit-by-bit approach in the [master plan](STORYMATIC_MASTER_PLAN.md) and [backlog](STORYMATIC_IMPLEMENTATION_BACKLOG.md), which remain as reference for ideas that still apply (creative authority, secrets and viewpoint, evidence from prose).
 
+**The ghostwriter has creative freedom. The author has creative sovereignty.**
+
+## Standalone ghostwriter workflow
+
+In Develop, tell the story in any order and build a version. The current workflow uses Storymatic's existing MongoDB and model provider. It does not require Neuroflow or Draften.
+
+1. The ghostwriter interprets the material, maps chronology, identifies fixed choices, deliberate omissions and rejected directions, and proposes inventions. Each extracted boundary must quote a single author source exactly. This checks the wording. The model still has to interpret who said it and what they meant.
+2. The writer builds the complete story through scene plans. The working chronology can differ from presentation order.
+3. A separate call to the same model reviews the draft against the sources, including when the audience and individual characters learn each secret. The system allows one complete rewrite for structural or editorial problems. A failed review after revision leaves the last completed version available.
+4. In Book, open **Ghostwriter’s reading** to inspect the initial plan and research leads. The plan reflects ideas considered before revision. The draft is the resulting story. Explore a proposal, edit it and preview its consequences before applying it. Unselected proposals are excluded from subsequent draft and change prompts.
+
+A normal build uses three model calls and a revision can bring the total to five, excluding provider retries. Each pass still needs its full input to fit the model. Research leads are unverified. Long-term memory, selective regeneration and manuscript production are separate work.
+
+### HappyVille editorial check
+
+Give the writer the instruction “Never reveal what is on the recordings.” Allow Adam to reconnect the stereo in Spain. Check the treatment, hidden truths, scene knowledge, alternatives and notes for an invented transcript or a definitive explanation. A good draft gives the discovery an emotional consequence while leaving the contents unknown. Then change Hermann’s motive and inspect how the friendship, betrayal and later revelations change together.
+
+The scripted tests in `tests/ghostwriter.test.ts` exercise the workflow when a reviewer reports a leak. Live literary judgment needs separate evaluation with an author.
+
 ## 1. The idea
 
 The author already has the story in their head: a book, a film or a series. They explain it by talking for ten minutes or five hours, and Storymatic acts as a ghostwriter. It creates **everything else** as one complete first draft:

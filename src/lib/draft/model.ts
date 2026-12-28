@@ -196,6 +196,7 @@ type Scene = {
 };
 
 export type StoryDraft = {
+  editorial?: import("./ghostwriter.server").EditorialReport;
   title: string;
   logline: string;
   premise: Note;
@@ -398,6 +399,8 @@ export type TalkEntry = {
 };
 
 export type DraftVersion = {
+  stage?: string;
+  stageStartedAt?: string;
   id: string;
   projectId: string;
   version: number;
@@ -420,5 +423,5 @@ export type DraftVersion = {
 export const BUILD_TIMEOUT_MS = 20 * 60 * 1000;
 
 export function isStale(version: DraftVersion, now = Date.now()) {
-  return version.status === "building" && now - Date.parse(version.createdAt) > BUILD_TIMEOUT_MS;
+  return version.status === "building" && now - Date.parse(version.stageStartedAt ?? version.createdAt) > BUILD_TIMEOUT_MS;
 }
