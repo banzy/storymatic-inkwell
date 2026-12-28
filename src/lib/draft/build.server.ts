@@ -12,6 +12,8 @@ import {
   type StoryDraft,
   type StoryFormat,
 } from "./model";
+import { research } from "./research.server";
+import { targets, type Work } from "./work";
 import { ghostwrite } from "./ghostwriter.server";
 import type { ChangeProposal } from "./change";
 import { DraftConflict, DraftStore, type AuthorSource } from "./store.server";
@@ -85,7 +87,7 @@ export function buildDraftInput(
   ];
   if (previous)
     parts.push(
-      `PREVIOUS DRAFT (the current version of the story). Build the new version from it: keep everything that still fits the author's words, especially elements the author said; refine and extend where the author has said more; change only what new words contradict or what no longer holds together. Re-mark origins against the author's words.\n${JSON.stringify({ ...previous, editorial: undefined })}`,
+      `PREVIOUS DRAFT (the current version of the story). Build the new version from it: keep everything that still fits the author's words, especially elements the author said; refine and extend where the author has said more; change only what new words contradict or what no longer holds together. Re-mark origins against the author's words.\n${JSON.stringify(previous.work ?? { ...previous, editorial: undefined })}`,
     );
   if (change?.kind === "learned") {
     const approved = (change.approved ?? []).flatMap((i) => change.impact.impacts[i] ?? []);
@@ -108,6 +110,7 @@ export class DraftBuilder {
   constructor(
     readonly store: DraftStore,
     readonly generate?: DraftGenerator,
+    readonly request?: Parameters<typeof ghostwrite>[3],
   ) {}
 
   /** Records a new version and returns it at once; the build itself continues in the background. */
@@ -179,17 +182,43 @@ export class DraftBuilder {
     }
     const run = async () => {
       try {
-        const input = buildDraftInput(sources, format, previous?.draft ?? null, change);
+        const prior = previous?.draft?.work;
+        const ids = prior && change && previous?.format === format ? targets(prior, change) : [];
+        const input =
+          buildDraftInput(sources, format, previous?.draft ?? null, change) +
+          (previous?.draft?.editorial
+            ? "\nPrevious author constraints. Retain unless explicitly superseded.\n" +
+              JSON.stringify(previous.draft.editorial.plan.boundaries)
+            : "") +
+          (this.generate ? "" : await this.store.researchContext(projectId));
         const { wire: raw, editorial } = this.generate
           ? { wire: await this.generate(DRAFT_PROMPT, input), editorial: undefined }
           : await ghostwrite(
               DRAFT_PROMPT,
               input,
               sources.map((source) => source.text),
-              undefined,
+              this.request,
               (stage) => this.store.progress(version.id, stage),
+              prior,
+              ids,
+              previous?.draft?.editorial?.plan.boundaries,
+              process.env["STORYMATIC_PUBLIC_RESEARCH"] === "1" ? research : undefined,
             );
-        const parsed = wireDraftSchema.safeParse(raw);
+        const work = raw as Work;
+        const claimed = editorial ? resolution(allElements(toStoryDraft(work))).said : undefined;
+        if (editorial) {
+          for (const e of [...work.elements, ...work.scenes]) {
+            if (
+              e.origin === "said" &&
+              (e.quote.length < 3 || !sources.some((s) => s.text.includes(e.quote)))
+            )
+              e.origin = "deduced";
+            if (e.origin !== "said") e.quote = "";
+          }
+        }
+        const parsed = editorial
+          ? { success: true as const, data: work }
+          : wireDraftSchema.safeParse(raw);
         if (!parsed.success)
           throw new Error("The draft came back incomplete. Your words are saved; build again.");
         const problems = draftCompletenessErrors(parsed.data);
@@ -200,9 +229,12 @@ export class DraftBuilder {
         const authorWords = sources.map((source) => source.text).join("\n\n");
         const typed = toStoryDraft(parsed.data);
         const draft = verifyOrigins(typed, authorWords);
-        if (editorial) draft.editorial = editorial;
+        if (editorial) {
+          draft.editorial = editorial;
+          draft.work = work;
+        }
         await this.store.complete(version.id, draft, {
-          claimed: resolution(allElements(typed)).said,
+          claimed: claimed ?? resolution(allElements(typed)).said,
           confirmed: resolution(allElements(draft)).said,
         });
       } catch (error) {

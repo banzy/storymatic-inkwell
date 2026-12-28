@@ -6,6 +6,8 @@ import { toStoryDraft } from "../src/lib/draft/model";
 
 const words = "Adam reconnects the stereo in Spain. Never reveal what is on the recordings.";
 const plan = {
+  publicTopics: [],
+  releases: [],
   interpretation: "Adam inherits a choice about his family.",
   boundaries: [
     {
@@ -20,19 +22,33 @@ const plan = {
 };
 const source = { origin: "invented", quote: "", people: [] };
 const draft = {
+  voice: "Close third person",
   title: "HappyVille",
   logline: "An inheritance tests Adam.",
   notes: "A proposed ending.",
-  elements: ["premise", "main_plot", "character", "ending", "unit"].map((kind, i) => ({
+  elements: ["premise", "main_plot", "character", "ending", "unit", "secret"].map((kind, i) => ({
     ...source,
+    id: "n" + i,
+    links: [],
+    desire: "truth",
+    fear: "loss",
+    contradiction: "avoids proof",
+    reveal: kind === "secret" ? "never" : "",
+    withheld: kind === "secret" ? plan.boundaries[0].quote : "",
     kind,
-    title: ["Legacy", "Inheritance", "Adam", "Silence", "Spain"][i],
+    title: ["Legacy", "Inheritance", "Adam", "Silence", "Spain", "Contents"][i],
     text: "Adam finds a reel.",
     detail: "",
   })),
   scenes: [
     {
       ...source,
+      id: "stereo",
+      links: [],
+      when: "2025",
+      chronology: 1,
+      turn: "Adam chooses silence.",
+      awareness: [],
       unit: "Spain",
       title: "Stereo",
       summary: "Adam connects the stereo.",
@@ -44,6 +60,12 @@ const draft = {
   openQuestions: [],
 };
 const review = {
+  assessment: ["agency", "causality", "pacing", "voice", "payoff"].map((dimension) => ({
+    dimension,
+    finding: "Adam acts",
+    evidence: "Stereo",
+  })),
+  nextPass: "Review the opening",
   violations: [],
   proposals: [
     {
@@ -108,3 +130,288 @@ test("missing scenes are repaired before editorial review", async () => {
   assert.equal(result.wire.scenes.length, 1);
   assert.equal(answers.length, 0);
 });
+
+import {
+  affected,
+  knowledgeAt,
+  mergeRevision,
+  workErrors,
+  workSchema,
+  targets,
+} from "../src/lib/draft/work";
+import { diffDrafts } from "../src/lib/draft/diff";
+
+function happyVille() {
+  const w = workSchema.parse(draft);
+  const hero = w.elements.find((e) => e.kind === "character")!;
+  const end = w.scenes[0]!;
+  w.elements.push(
+    {
+      ...hero,
+      id: "hermann",
+      title: "Hermann",
+      desire: "Keep Roger out of the operation.",
+      fear: "Being exposed by John.",
+      contradiction: "He keeps visiting even after the assignment ends.",
+    },
+    { ...hero, id: "roger", title: "Roger", desire: "Keep the hotel solvent." },
+    {
+      ...hero,
+      id: "friendship",
+      kind: "relationship",
+      title: "Two friends",
+      people: ["Roger", "Hermann"],
+      text: "Roger trusts Hermann with the keys.",
+    },
+    {
+      ...hero,
+      id: "copy",
+      kind: "secret",
+      title: "The second reel",
+      text: "A duplicate exists.",
+      reveal: "archive",
+    },
+  );
+  w.scenes.unshift(
+    {
+      ...end,
+      id: "archive",
+      title: "The police photograph",
+      when: "2025",
+      chronology: 3,
+      awareness: [
+        {
+          who: "audience",
+          secret: "copy",
+          state: "knows",
+          evidence: "A handwritten B appears next to the number.",
+        },
+      ],
+    },
+    {
+      ...end,
+      id: "return",
+      title: "The return visit",
+      when: "1979",
+      chronology: 2,
+      pov: "Roger",
+      links: ["friendship"],
+      awareness: [],
+    },
+    {
+      ...end,
+      id: "dinner",
+      title: "The terrace",
+      when: "1974",
+      chronology: 1,
+      pov: "Roger",
+      people: ["Hermann", "Roger"],
+      awareness: [
+        {
+          who: "roger",
+          secret: "copy",
+          state: "misled",
+          evidence: "Hermann says there is just one reel.",
+        },
+      ],
+    },
+  );
+  end.chronology = 4;
+  return w;
+}
+
+test("character knowledge crosses a flashback in event order, audience knowledge follows presentation", () => {
+  const w = happyVille();
+  assert.deepEqual(workErrors(w), []);
+  assert.equal(knowledgeAt(w, "return", "roger")[0]?.state, "misled");
+  assert.equal(knowledgeAt(w, "dinner", "audience")[0]?.state, "knows");
+  assert.ok(affected(w, ["hermann"]).some((e) => e.id === "return"));
+  assert.ok(!affected(w, ["hermann"]).some((e) => e.id === "stereo"));
+});
+
+test("permanent mysteries cannot be omitted or disclosed and a later scheduled reveal cannot leak early", () => {
+  const w = happyVille();
+  const quote = plan.boundaries[0].quote;
+  assert.deepEqual(workErrors(w, undefined, [quote]), []);
+  const reveal = w.scenes[0]!.awareness[0]!;
+  w.scenes[0]!.awareness.push({ ...reveal, secret: "n5" });
+  assert.match(workErrors(w).join(), /permanent/);
+  w.elements = w.elements.filter((e) => e.id !== "n5");
+  assert.match(workErrors(w, undefined, [quote]).join(), /Missing permanent secret/);
+  w.elements.find((e) => e.id === "copy")!.reveal = "stereo";
+  w.scenes.at(-1)!.awareness.push(reveal);
+  assert.match(workErrors(w).join(), /reveals copy too early/);
+});
+
+test("an approved motive change produces a scoped model request and preserves the Spain scene", async () => {
+  const w = happyVille();
+  const ids = targets(w, {
+    impact: { impacts: [{ section: "Characters", label: "Hermann", action: "rework" }] },
+  } as Parameters<typeof targets>[1]);
+  assert.deepEqual(ids, ["hermann"]);
+  const patch = {
+    ...w,
+    scenes: [],
+    elements: [
+      {
+        ...w.elements.find((e) => e.id === "hermann")!,
+        desire: "Protect Roger even if John finds out.",
+      },
+    ],
+  };
+  const answers = [plan, patch, review];
+  const result = await ghostwrite(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async ({ system, schemaName, input }) => {
+      if (schemaName === "storymatic_story_draft")
+        assert.match(system, /TARGETED REVISION.*hermann/);
+      if (schemaName === "storymatic_review") assert.match(input, /The police photograph/);
+      return answers.shift();
+    },
+    undefined,
+    w,
+    ids,
+  );
+  assert.deepEqual(result.wire.scenes, w.scenes);
+  assert.equal(
+    result.wire.elements.find((e) => e.id === "hermann")!.desire,
+    patch.elements[0].desire,
+  );
+  assert.throws(() => mergeRevision(w, w, ids), /approved ids/);
+});
+
+test("renaming a character preserves identity and flags dangling references", () => {
+  const before = happyVille(),
+    after = structuredClone(before);
+  after.elements.find((e) => e.id === "roger")!.title = "Robert";
+  assert.match(workErrors(after, before).join(), /unknown character Roger/);
+  const diff = diffDrafts(
+    { ...toStoryDraft(before), work: before },
+    { ...toStoryDraft(after), work: after },
+  );
+  assert.deepEqual(diff.changed, [{ section: "Characters", label: "Robert" }]);
+  assert.deepEqual([...diff.added, ...diff.removed], []);
+});
+
+test("dropping a previous protection requires a later author correction", async () => {
+  const fresh = {
+    ...plan,
+    boundaries: [],
+    releases: [{ previousQuote: plan.boundaries[0].quote, correction: "Reveal everything." }],
+  };
+  const answers = [fresh, draft, review];
+  const result = await ghostwrite(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async () => answers.shift(),
+    undefined,
+    undefined,
+    [],
+    plan.boundaries,
+  );
+  assert.deepEqual(result.editorial.plan.boundaries, plan.boundaries);
+});
+
+import { research } from "../src/lib/draft/research.server";
+test("background lookup limits requests, retains article locators and reports failed searches", async () => {
+  const seen: string[] = [];
+  const result = await research(
+    ["Operation Paperclip", "Reel to reel", "Madrid", "Other"],
+    async (url) => {
+      const u = new URL(String(url));
+      seen.push(u.searchParams.get("gsrsearch")!);
+      assert.equal(u.hostname, "en.wikipedia.org");
+      return seen.length === 1
+        ? Response.json({
+            query: { pages: [{ pageid: 123, title: "Example", extract: "Synthetic background." }] },
+          })
+        : new Response("", { status: 429 });
+    },
+  );
+  assert.equal(seen.length, 3);
+  assert.equal(result.leads[0]?.url, "https://en.wikipedia.org/?curid=123");
+  assert.deepEqual(result.unresolved, ["Reel to reel", "Madrid"]);
+});
+
+import { MongoClient } from "mongodb";
+import { randomUUID } from "node:crypto";
+import { DraftBuilder } from "../src/lib/draft/build.server";
+import { DraftStore } from "../src/lib/draft/store.server";
+import { ChangePlanner } from "../src/lib/draft/change.server";
+
+test(
+  "HappyVille keeps an immutable version across planning, review and an approved correction",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_work_test_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    try {
+      await client.connect();
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "HappyVille", owner_id: "local", deleted_at: null });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), words);
+      await db.collection("research_notes").insertMany([
+        {
+          project_id: projectId,
+          kind: "source",
+          title: "Archive source",
+          body: "Evidence for the scene",
+        },
+        {
+          project_id: randomUUID(),
+          kind: "source",
+          title: "Unrelated project",
+          body: "Private material",
+        },
+      ]);
+      const original = happyVille();
+      const changed = {
+        ...original,
+        scenes: [],
+        elements: original.elements
+          .filter((e) => e.id === "hermann")
+          .map((e) => ({ ...e, desire: "He wants Roger to forgive him." })),
+      };
+      const answers = [plan, original, review, plan, changed, review];
+      const builder = new DraftBuilder(store, undefined, async ({ input }) => {
+        assert.match(input, /Evidence for the scene/);
+        assert.doesNotMatch(input, /Private material/);
+        return answers.shift();
+      });
+      const first = await builder.buildNow(projectId, "novel");
+      assert.equal(first.status, "complete", first.error ?? "");
+      const planner = new ChangePlanner(store, async () => ({
+        summary: "Hermann regrets his betrayal.",
+        keeps: "Spain",
+        impacts: [
+          {
+            section: "Characters",
+            label: "Hermann",
+            action: "rework",
+            why: "His motive has changed.",
+          },
+        ],
+      }));
+      const proposal = await planner.propose(projectId, "Hermann wants forgiveness.");
+      assert.ok(proposal.dependencies?.includes("Two friends"));
+      const second = await builder.buildNow(projectId, "novel", proposal.id);
+      assert.equal(second.status, "complete", second.error ?? "");
+      assert.equal(
+        second.draft?.work?.elements.find((e) => e.id === "hermann")?.desire,
+        "He wants Roger to forgive him.",
+      );
+      assert.deepEqual(second.draft?.work?.scenes, first.draft?.work?.scenes);
+      assert.deepEqual((await store.getVersion(projectId, 1))?.draft, first.draft);
+      assert.equal(answers.length, 0);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);

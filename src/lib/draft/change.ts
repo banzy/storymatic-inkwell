@@ -76,4 +76,5 @@ export type ChangeProposal = {
   model: string;
   createdAt: string;
   impact: ChangeImpact;
+  dependencies?: string[];
 };

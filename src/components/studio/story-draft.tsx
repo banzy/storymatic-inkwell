@@ -1,3 +1,4 @@
+import { WorkReading } from "./work-reading";
 import { Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -577,6 +578,12 @@ function ProposalPanel({
               {learning ? proposal.text : `“${proposal.text}”`}
             </p>
             <p className="text-sm leading-relaxed">{proposal.impact.summary}</p>
+            {!!proposal.dependencies?.length && (
+              <details className="text-xs text-muted-foreground">
+                <summary>Connected material to check for continuity</summary>
+                {proposal.dependencies.join(" · ")}
+              </details>
+            )}
             {proposal.impact.impacts.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {learning
@@ -878,6 +885,7 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
           <WhatChanged from={basedOn} before={previous.data.draft} after={draft} />
         )}
 
+        {draft.work && <WorkReading key={meta.version} work={draft.work} />}
         {draft.editorial && (
           <details className="space-y-3 rounded-md border border-border p-4 text-sm">
             <summary className="cursor-pointer font-semibold">
@@ -885,6 +893,28 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
             </summary>
             <p>{draft.editorial.plan.interpretation}</p>
             <p>{draft.editorial.plan.dramaticStrategy}</p>
+            {draft.editorial.review.assessment?.map((a) => (
+              <p key={a.dimension}>
+                <strong className="capitalize">{a.dimension}</strong> — {a.finding}{" "}
+                <span className="text-muted-foreground">{a.evidence}</span>
+              </p>
+            ))}
+            {draft.editorial.review.nextPass && (
+              <p>
+                <strong>Suggested next pass</strong> — {draft.editorial.review.nextPass}
+              </p>
+            )}
+            {draft.editorial.leads?.map((lead) => (
+              <p key={lead.topic}>
+                Background for {lead.topic} —{" "}
+                <a className="underline" href={lead.url} target="_blank" rel="noreferrer">
+                  {lead.title}
+                </a>
+              </p>
+            ))}
+            {!!draft.editorial.unresolved?.length && (
+              <p>Topics still to check — {draft.editorial.unresolved.join(" · ")}</p>
+            )}
             {draft.editorial.plan.boundaries.map((item, index) => (
               <blockquote key={index} className="border-l-2 border-primary pl-3">
                 <p>
@@ -971,6 +1001,21 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
                 <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">
                   {character.description}
                 </p>
+                {draft.work?.elements
+                  .filter((e) => e.kind === "character" && e.title === character.name)
+                  .map((e) => (
+                    <div key={e.id} className="mt-2 space-y-1 text-sm">
+                      <p>
+                        <strong>Desire</strong> — {e.desire}
+                      </p>
+                      <p>
+                        <strong>Fear</strong> — {e.fear}
+                      </p>
+                      <p>
+                        <strong>Contradiction</strong> — {e.contradiction}
+                      </p>
+                    </div>
+                  ))}
                 {character.arc && (
                   <p className="mt-2 text-sm leading-relaxed">
                     <span className="font-medium">Arc: </span>

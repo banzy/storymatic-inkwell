@@ -1,3 +1,4 @@
+import { entries, address } from "./work";
 import type { Origin, StoryDraft } from "./model";
 
 export type DraftChange = { section: string; label: string };
@@ -11,7 +12,7 @@ export type DraftDiff = {
 
 const rank: Record<Origin, number> = { invented: 0, deduced: 1, said: 2 };
 
-type Item = { section: string; label: string; content: string; origin: Origin };
+type Item = { id?: string; section: string; label: string; content: string; origin: Origin };
 
 const norm = (value: string | string[]) =>
   (Array.isArray(value) ? value.join("|") : value).replace(/\s+/g, " ").trim().toLocaleLowerCase();
@@ -47,11 +48,20 @@ function items(draft: StoryDraft): Item[] {
 
 /** What a new version changed compared with the one it refined. Pure and deterministic. */
 export function diffDrafts(before: StoryDraft, after: StoryDraft): DraftDiff {
-  const key = (item: Item) => `${item.section}\u0000${norm(item.label)}`;
-  const previous = new Map(items(before).map((item) => [key(item), item]));
+  const records = (draft: StoryDraft): Item[] => {
+    if (!before.work || !after.work || !draft.work) return items(draft);
+    return entries(draft.work).map(({ origin, quote, ...rest }) => ({
+      ...address({ ...rest, origin, quote }),
+      id: rest.id,
+      origin,
+      content: JSON.stringify(rest),
+    }));
+  };
+  const key = (item: Item) => item.id ?? `${item.section}\u0000${norm(item.label)}`;
+  const previous = new Map(records(before).map((item) => [key(item), item]));
   const diff: DraftDiff = { added: [], changed: [], removed: [], sharpened: [] };
   const seen = new Set<string>();
-  for (const item of items(after)) {
+  for (const item of records(after)) {
     const k = key(item);
     seen.add(k);
     const old = previous.get(k);

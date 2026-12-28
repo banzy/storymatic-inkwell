@@ -1,3 +1,4 @@
+import { address, affected, targets } from "./work";
 import { randomUUID } from "node:crypto";
 import { activeModel, generateStructuredResponse } from "../engine/provider.server";
 import { IMPACT_JSON_SCHEMA, impactSchema, type ChangeProposal } from "./change";
@@ -7,7 +8,7 @@ export const IMPACT_PROMPT = `You are Storymatic. The author has a complete draf
 something fundamental (a motive, an identity, the ending, a relationship, the structure). The change is the
 author's decision and is final; never argue with it or soften it.
 
-List the consequences so the author can approve them before anything is rebuilt:
+Trace dependencies via links, participants, plot threads, awareness and reveal ids. Include every reference affected by a rename. List the consequences so the author can approve them before anything is rebuilt:
 - impacts: only elements that must be reworked, removed or added because of the change. Do NOT list elements
   that still hold. Keep the list as short as honesty allows; do not rewrite things that merely could be better.
 - section is one of: Premise, Ending, Themes, Characters, Relationships, World, Plots, Secrets, Structure, Scenes.
@@ -68,7 +69,7 @@ export class ChangePlanner {
     if (!latest?.draft) throw new DraftConflict("Build a draft first, then you can change it.");
     const raw = await this.generate(
       IMPACT_PROMPT,
-      `THE CHANGE THE AUTHOR WANTS:\n${text}\n\nCURRENT DRAFT (version ${latest.version}):\n${JSON.stringify({...latest.draft, editorial: undefined})}`,
+      `THE CHANGE THE AUTHOR WANTS:\n${text}\n\nCURRENT DRAFT (version ${latest.version}):\n${JSON.stringify(latest.draft.work ?? { ...latest.draft, editorial: undefined })}`,
     );
     const parsed = impactSchema.safeParse(raw);
     if (!parsed.success)
@@ -83,6 +84,13 @@ export class ChangePlanner {
       createdAt: new Date().toISOString(),
       impact: parsed.data,
     };
+    if (latest.draft.work) {
+      const ids = targets(latest.draft.work, proposal);
+      if (ids.length)
+        proposal.dependencies = affected(latest.draft.work, ids)
+          .filter((e) => !ids.includes(e.id))
+          .map((e) => address(e).label);
+    }
     await this.store.saveChange(proposal);
     return proposal;
   }
@@ -106,7 +114,7 @@ export class ChangePlanner {
       .join("\n\n");
     const raw = await this.generate(
       LEARN_PROMPT,
-      `CURRENT DRAFT (version ${latest.version}):\n${JSON.stringify({...latest.draft, editorial: undefined})}\n\nWRITTEN SCENES (all of them, in order):\n${pages}`,
+      `CURRENT DRAFT (version ${latest.version}):\n${JSON.stringify(latest.draft.work ?? { ...latest.draft, editorial: undefined })}\n\nWRITTEN SCENES (all of them, in order):\n${pages}`,
     );
     const parsed = impactSchema.safeParse(raw);
     if (!parsed.success)

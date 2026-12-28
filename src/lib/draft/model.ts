@@ -196,6 +196,7 @@ type Scene = {
 };
 
 export type StoryDraft = {
+  work?: import("./work").Work;
   editorial?: import("./ghostwriter.server").EditorialReport;
   title: string;
   logline: string;

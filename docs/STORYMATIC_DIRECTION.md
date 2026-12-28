@@ -7,11 +7,13 @@ Status: current product direction. It replaces the bit-by-bit approach in the [m
 
 ## Standalone ghostwriter workflow
 
+See [HappyVille and the structured story model](HAPPYVILLE_PHASE_ONE.md) for a working brief, proposed scenes, revision rules and optional background research.
+
 In Develop, tell the story in any order and build a version. The current workflow uses Storymatic's existing MongoDB and model provider. It does not require Neuroflow or Draften.
 
 1. The ghostwriter interprets the material, maps chronology, identifies fixed choices, deliberate omissions and rejected directions, and proposes inventions. Each extracted boundary must quote a single author source exactly. This checks the wording. The model still has to interpret who said it and what they meant.
 2. The writer builds the complete story through scene plans. The working chronology can differ from presentation order.
-3. A separate call to the same model reviews the draft against the sources, including when the audience and individual characters learn each secret. The system allows one complete rewrite for structural or editorial problems. A failed review after revision leaves the last completed version available.
+3. A separate call to the same model reviews the draft against the sources, including when the audience and individual characters learn each secret. The system allows one revision within the current scope for structural or editorial problems. A failed review after revision leaves the last completed version available.
 4. In Book, open **Ghostwriter’s reading** to inspect the initial plan and research leads. The plan reflects ideas considered before revision. The draft is the resulting story. Explore a proposal, edit it and preview its consequences before applying it. Unselected proposals are excluded from subsequent draft and change prompts.
 
 A normal build uses three model calls and a revision can bring the total to five, excluding provider retries. Each pass still needs its full input to fit the model. Research leads are unverified. Long-term memory, selective regeneration and manuscript production are separate work.
