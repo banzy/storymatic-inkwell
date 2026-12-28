@@ -415,3 +415,86 @@ test(
     }
   },
 );
+
+test(
+  "an interrupted review resumes from the completed draft without regenerating the book",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_resume_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    try {
+      await client.connect();
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "Resume", owner_id: "local", deleted_at: null });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), words);
+      const run = await store.start({
+        projectId,
+        format: "novel",
+        model: "test",
+        sourceCharacters: words.length,
+        sourceEntries: 1,
+        basedOnVersion: null,
+      });
+      await store.progress(run.id, "Drafting");
+      await store.recordOutput(run.id, "Drafting", 1000);
+      assert.equal((await store.getVersion(projectId, run.version))?.outputCharacters, 1000);
+      await store.progress(run.id, "Review");
+      await store.recordOutput(run.id, "Drafting", 1200);
+      assert.equal((await store.getVersion(projectId, run.version))?.outputCharacters, undefined);
+      await store.fail(run.id, "Interrupted");
+      const calls: string[] = [];
+      const builder = new DraftBuilder(store, undefined, async ({ schemaName }) => {
+        calls.push(schemaName);
+        if (calls.length === 3) throw new Error("Provider interrupted");
+        return [plan, happyVille(), null, review][calls.length - 1];
+      });
+      assert.equal((await builder.buildNow(projectId, "novel")).status, "failed");
+      assert.equal((await builder.buildNow(projectId, "novel")).status, "complete");
+      assert.deepEqual(calls, [
+        "storymatic_plan",
+        "storymatic_story_draft",
+        "storymatic_review",
+        "storymatic_review",
+      ]);
+      assert.equal(await db.collection("story_build_steps").countDocuments({ projectId }), 0);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
+
+test("long planning sections are accepted and tentative cuts are not inherited as prohibitions", async () => {
+  const quote = "We could drop the prologue. Maybe.";
+  const suggestion = { quote, rule: "The cut is tentative.", kind: "rejected" };
+  const answers = [
+    {
+      ...plan,
+      interpretation: "Long reading. ".repeat(200),
+      dramaticStrategy: "Scene by scene. ".repeat(300),
+      boundaries: [suggestion],
+    },
+    draft,
+    review,
+    { ...plan, boundaries: [] },
+    draft,
+    review,
+  ];
+  const request = async () => answers.shift();
+  const first = await ghostwrite(DRAFT_PROMPT, quote, [quote], request);
+  assert.equal(first.editorial.plan.boundaries[0]?.kind, "tentative");
+  const second = await ghostwrite(
+    DRAFT_PROMPT,
+    quote,
+    [quote],
+    request,
+    undefined,
+    first.wire,
+    [],
+    first.editorial.plan.boundaries,
+  );
+  assert.deepEqual(second.editorial.plan.boundaries, []);
+});

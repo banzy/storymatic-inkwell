@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "mongodb";
 import type { EngineState } from "../engine/model";
 import type { ChangeProposal } from "./change";
@@ -204,10 +204,54 @@ export class DraftStore {
     return version;
   }
 
+  /** A retry may reuse a completed pass only for identical input and model within this project. */
+  async checkpoint(
+    projectId: string,
+    model: string,
+    request: unknown,
+    run: () => Promise<unknown>,
+  ) {
+    const records = this.database.collection<{
+      _id: string;
+      projectId: string;
+      expires: Date;
+      response: unknown;
+    }>("story_build_steps");
+    const _id = createHash("sha256")
+      .update(JSON.stringify([projectId, model, request]))
+      .digest("hex");
+    const saved = await records.findOne({ _id, projectId, expires: { $gt: new Date() } });
+    if (saved) return saved.response;
+    const response = await run();
+    await records.createIndex({ expires: 1 }, { expireAfterSeconds: 0 });
+    await records.replaceOne(
+      { _id, projectId },
+      { projectId, response, expires: new Date(Date.now() + 24 * 60 * 60 * 1000) },
+      { upsert: true },
+    );
+    return response;
+  }
+
+  async clearSteps(projectId: string) {
+    await this.database.collection("story_build_steps").deleteMany({ projectId });
+  }
+
+  async recordOutput(id: string, stage: string, characters: number) {
+    await this.versions.updateOne(
+      { id, status: "building", stage },
+      {
+        $max: { outputCharacters: characters, lastOutputAt: new Date().toISOString() },
+      },
+    );
+  }
+
   async progress(id: string, stage: string) {
     const result = await this.versions.updateOne(
       { id, status: "building" },
-      { $set: { stage, stageStartedAt: new Date().toISOString() } },
+      {
+        $set: { stage, stageStartedAt: new Date().toISOString() },
+        $unset: { outputCharacters: "", lastOutputAt: "" },
+      },
     );
     if (!result.matchedCount) throw new DraftConflict("This draft is no longer building.");
   }

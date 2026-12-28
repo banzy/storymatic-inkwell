@@ -49,6 +49,7 @@ type StructuredRequest = {
   effort?: "low" | "medium" | "high";
   /** Long jobs (a whole draft) may run for many minutes. */
   timeoutMs?: number;
+  onOutput?: (characters: number) => void;
 };
 
 /** The model a Claude request will use, for recording alongside its output. */
@@ -65,7 +66,7 @@ export async function generateStructuredResponse(options: StructuredRequest): Pr
   return generateWithOpenAI(options);
 }
 
-const CLAUDE_DEFAULT_MODEL = "claude-opus-5-5";
+const CLAUDE_DEFAULT_MODEL = "claude-sonnet-5-6";
 // Models that accept the server-side refusal fallback ("default" routing).
 const CLAUDE_FALLBACK_MODELS = new Set([
   "claude-opus-5-5",
@@ -93,6 +94,15 @@ async function generateWithClaude(options: StructuredRequest, apiKey: string) {
         ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }
         : {}),
     });
+    if (options.onOutput) {
+      let last = 0;
+      stream.on("text", (_delta, snapshot) => {
+        const now = Date.now();
+        if (now - last < 5000) return;
+        last = now;
+        options.onOutput?.(snapshot.length);
+      });
+    }
     message = await stream.finalMessage();
   } catch (error) {
     // Never expose response bodies, credentials or manuscript context in errors.
@@ -102,6 +112,19 @@ async function generateWithClaude(options: StructuredRequest, apiKey: string) {
       throw new Error(
         "Claude is busy or this account has reached its usage limit. Your message has been saved; retry later.",
       );
+    if (error instanceof Anthropic.APIError && error.status === 400) {
+      const message = error.message.toLowerCase();
+      const category = message.includes("usage limit")
+        ? "account usage limit"
+        : message.includes("credit") || message.includes("balance")
+          ? "account balance"
+          : message.includes("token") || message.includes("context")
+            ? "request size"
+            : message.includes("schema") || message.includes("grammar")
+              ? "structured output schema"
+              : "request configuration";
+      throw new Error(`Writing assistance rejected the ${category} (400). Your writing is saved.`);
+    }
     if (error instanceof Anthropic.APIError)
       throw new Error(
         `Writing assistance could not complete the request (${error.status ?? "network"}). Your writing is saved.`,

@@ -38,7 +38,8 @@ type VersionSummary = Omit<DraftVersion, "draft">;
 const wordCount = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 const isBuilding = (version: VersionSummary | undefined, now: number) =>
   version?.status === "building" &&
-  now - Date.parse(version.stageStartedAt ?? version.createdAt) < BUILD_TIMEOUT_MS;
+  now - Date.parse(version.lastOutputAt ?? version.stageStartedAt ?? version.createdAt) <
+    BUILD_TIMEOUT_MS;
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now);
@@ -248,7 +249,14 @@ function BuildStatus({
           {latest.stage ?? "Building the whole story"} · version {latest.version}…
         </p>
         <p className="mt-1 text-sm text-muted-foreground">
-          {elapsed(latest.createdAt, now)} so far. You can leave this page; it keeps building.
+          {elapsed(latest.createdAt, now)} so far. You can leave this page while the build
+          continues.
+          {latest.lastOutputAt && latest.outputCharacters ? (
+            <span className="block">
+              Received {latest.outputCharacters.toLocaleString()} characters this pass · last update{" "}
+              {elapsed(latest.lastOutputAt, now)} ago
+            </span>
+          ) : null}
         </p>
       </section>
     );
@@ -891,8 +899,8 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
             <summary className="cursor-pointer font-semibold">
               Ghostwriter’s reading{draft.editorial.revised ? " · revised after review" : ""}
             </summary>
-            <p>{draft.editorial.plan.interpretation}</p>
-            <p>{draft.editorial.plan.dramaticStrategy}</p>
+            <p className="whitespace-pre-wrap">{draft.editorial.plan.interpretation}</p>
+            <p className="whitespace-pre-wrap">{draft.editorial.plan.dramaticStrategy}</p>
             {draft.editorial.review.assessment?.map((a) => (
               <p key={a.dimension}>
                 <strong className="capitalize">{a.dimension}</strong> — {a.finding}{" "}

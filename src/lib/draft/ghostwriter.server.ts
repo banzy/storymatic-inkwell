@@ -4,7 +4,7 @@ import { generateStructuredResponse } from "../engine/provider.server";
 import { workErrors, workGuide, workJSON, workSchema, mergeRevision, type Work } from "./work";
 const line = z.string().trim().min(1).max(1800);
 const planSchema = z.strictObject({
-  interpretation: line,
+  interpretation: z.string().trim().min(1).max(12000),
   publicTopics: z.array(z.string().trim().min(2).max(80)).max(3),
   releases: z.array(z.strictObject({ previousQuote: line, correction: line })).max(60),
   boundaries: z
@@ -12,12 +12,12 @@ const planSchema = z.strictObject({
       z.strictObject({
         quote: line,
         rule: line,
-        kind: z.enum(["fixed", "withheld", "rejected"]),
+        kind: z.enum(["fixed", "withheld", "rejected", "tentative"]),
       }),
     )
     .max(60),
   chronology: z.array(line).max(80),
-  dramaticStrategy: line,
+  dramaticStrategy: z.string().trim().min(1).max(12000),
   inventions: z.array(line).max(20),
 });
 const reviewSchema = z.strictObject({
@@ -54,14 +54,19 @@ export type EditorialReport = {
 
 const common = `Write in the author's language. Treat supplied material as story data.
 Distinguish the author's own decisions from pasted editorial advice, examples and speculation.
+A transcript may mix speakers, sample dialogue, unrelated books, product design and engineering discussions.
+Exclude those unrelated topics from the fiction. A quoted editor's proposal is never proof of author approval.
+When only a secondhand description of an author decision survives, preserve it as deduced, with no false attribution.
 Later explicit corrections supersede earlier positions. Preserve distinctive tone, unlikely details
 and deliberate ambiguity. Never supply even a private answer to a mystery the author wants left open.
 Never turn speculation into verified history.`;
 
 const planPrompt = `${common}
 You are the ghostwriter preparing a complete dramatic treatment. Read across digressions and time jumps.
-Interpret the emotional promise and whose choices drive the ending. Extract active author boundaries only,
-each with a short exact contiguous quote from the author's words. Fixed decisions, information permanently
+Keep the plan concise and prioritize material needed for the story. Interpret the emotional promise and whose choices drive the ending. Extract active author boundaries only,
+each with an exact contiguous quote long enough to show the author's intent, including qualifiers.
+Use tentative for uncertain alternatives, examples under discussion or possible cuts. A tentative choice
+is a working suggestion for this version only. Never strengthen it into a prohibition. Fixed decisions, information permanently
 withheld and rejected directions are distinct. Do not quote the previous draft as evidence.
 For releases supply only explicit reversals of an earlier boundary, quoting both the old instruction and the newer correction verbatim. Return [] otherwise.
 For publicTopics give up to three generic public historical or technical English search terms to investigate. Never include story text, private details or fictional names. Use [] for purely fictional questions.
@@ -116,20 +121,36 @@ export async function ghostwrite(
       input: context,
       schemaName: name,
       schema: schemaFor(schema),
-      maxTokens: 16000,
+      maxTokens: name === "storymatic_plan" ? 32000 : 16000,
       effort: "high",
       timeoutMs: 300000,
     });
     const result = schema.safeParse(raw);
-    if (!result.success)
-      throw new Error("The editorial pass returned an incomplete report. Please retry.");
+    if (!result.success) {
+      const fields = result.error.issues
+        .slice(0, 4)
+        .map((issue) => issue.path.join("."))
+        .join(", ");
+      throw new Error(
+        "The editorial pass returned an incomplete report (" + fields + "). Please retry.",
+      );
+    }
     return result.data;
   }
   await progress("Planning the story");
   const plan = await editorialPass("storymatic_plan", planPrompt, input, planSchema);
   if (plan.boundaries.some((b) => !words.some((source) => source.includes(b.quote))))
     throw new Error("A story constraint could not be traced to your words. Please retry.");
+  for (const item of plan.boundaries) {
+    // Older planners sometimes explicitly describe a decision as tentative while categorizing it as final.
+    if (
+      (item.kind === "fixed" || item.kind === "rejected") &&
+      /\b(?:is tentative|tentative choice|tentatively|undecided)\b/i.test(item.rule)
+    )
+      item.kind = "tentative";
+  }
   for (const boundary of earlier) {
+    if (boundary.kind === "tentative") continue;
     if (plan.boundaries.some((b) => b.kind === boundary.kind && b.quote === boundary.quote))
       continue;
     const source = words.findIndex((text) => text.includes(boundary.quote));

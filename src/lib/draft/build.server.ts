@@ -1,4 +1,4 @@
-import { activeModel } from "../engine/provider.server";
+import { activeModel, generateStructuredResponse } from "../engine/provider.server";
 import {
   allElements,
   draftCompletenessErrors,
@@ -181,6 +181,8 @@ export class DraftBuilder {
       if (change.kind !== "learned") await this.store.addTalk(projectId, change.id, change.text);
     }
     const run = async () => {
+      let interrupted = false;
+      let currentStage = "";
       try {
         const prior = previous?.draft?.work;
         const ids = prior && change && previous?.format === format ? targets(prior, change) : [];
@@ -188,7 +190,9 @@ export class DraftBuilder {
           buildDraftInput(sources, format, previous?.draft ?? null, change) +
           (previous?.draft?.editorial
             ? "\nPrevious author constraints. Retain unless explicitly superseded.\n" +
-              JSON.stringify(previous.draft.editorial.plan.boundaries)
+              JSON.stringify(
+                previous.draft.editorial.plan.boundaries.filter((b) => b.kind !== "tentative"),
+              )
             : "") +
           (this.generate ? "" : await this.store.researchContext(projectId));
         const { wire: raw, editorial } = this.generate
@@ -197,8 +201,27 @@ export class DraftBuilder {
               DRAFT_PROMPT,
               input,
               sources.map((source) => source.text),
-              this.request,
-              (stage) => this.store.progress(version.id, stage),
+              (options) =>
+                this.store.checkpoint(projectId, version.model, options, async () => {
+                  try {
+                    const stage = currentStage;
+                    return await (this.request ?? generateStructuredResponse)({
+                      ...options,
+                      onOutput: (characters) => {
+                        void this.store
+                          .recordOutput(version.id, stage, characters)
+                          .catch(() => undefined);
+                      },
+                    });
+                  } catch (error) {
+                    interrupted = true;
+                    throw error;
+                  }
+                }),
+              (stage) => {
+                currentStage = stage;
+                return this.store.progress(version.id, stage);
+              },
               prior,
               ids,
               previous?.draft?.editorial?.plan.boundaries,
@@ -237,7 +260,11 @@ export class DraftBuilder {
           claimed: claimed ?? resolution(allElements(typed)).said,
           confirmed: resolution(allElements(draft)).said,
         });
+        if (editorial) await this.store.clearSteps(projectId).catch(() => undefined);
       } catch (error) {
+        // A structurally rejected response must never be replayed as a successful retry.
+        if (!interrupted && !this.generate)
+          await this.store.clearSteps(projectId).catch(() => undefined);
         await this.store
           .fail(
             version.id,
