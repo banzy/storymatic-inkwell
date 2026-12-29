@@ -1,0 +1,13 @@
+# Standalone ghostwriter operation
+
+Run the web application and `npm run worker` as separate processes with the same `.env`, MongoDB URI and database. The worker uses the configured model. Sonnet 5.6 is the configured default. A job created for another model waits until a matching worker is available. Production deployments should supervise and restart both processes.
+
+Build requests persist a version and then a queued job containing the sources, previous version and approved change. A worker leases the job for 60 seconds and renews every 15 seconds. Expired jobs can be reclaimed. Version writes carry the lease token so an old worker cannot publish after reclamation. Completed model passes can be reused through the existing checkpoint cache. Provider-side work may still be billed twice after a crash. A crash between version creation and enqueue requires the existing interrupted-build retry. This is not an exactly-once execution guarantee.
+
+Source attribution supports explicit `[author | Name]`, `[editor | Name]` and `[unknown | Name]` turn markers in mixed input. The system preserves offsets and exact text. Only explicitly marked author passages qualify as author evidence. These markers are user declarations, not independently verified speaker identities. Unlabelled content remains unidentified. Historical inputs require classification before their attribution is reliable.
+
+Approved structural revisions request only edited and new entries. Removed entries are omitted and removed by the server. Unchanged entries are retained from the prior version. New units append and new scenes append within their unit. Reordering and arbitrary insertion positions remain unsupported. The merged story must pass structural checks and the approved edit permit before editorial review.
+
+Run `npm test` with `STORYMATIC_TEST_MONGODB_URI` set to an isolated database server for integration tests. Never point tests at a production deployment. HappyVille remains evaluation material, and its suggested scenes are not author-approved canon.
+
+This implementation provides explicit speaker attribution, bounded structural patching and persisted worker execution. Phase One still needs deployment-level crash/restart testing and live Sonnet validation of the new patch protocol. The automated tests do not establish production reliability or literary quality.

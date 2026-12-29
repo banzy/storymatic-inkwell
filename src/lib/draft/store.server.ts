@@ -27,7 +27,10 @@ export type AuthorSource = {
  * version document, and the author's talk is stored verbatim before anything else.
  */
 export class DraftStore {
-  constructor(readonly database: Db) {}
+  constructor(
+    readonly database: Db,
+    readonly lease?: string,
+  ) {}
 
   private get talk() {
     return this.database.collection<TalkEntry & { _id?: unknown }>("story_talk");
@@ -267,16 +270,32 @@ export class DraftStore {
 
   async recordOutput(id: string, stage: string, characters: number) {
     await this.versions.updateOne(
-      { id, status: "building", stage },
+      { id, status: "building", stage, ...(this.lease ? { lease: this.lease } : {}) },
       {
         $max: { outputCharacters: characters, lastOutputAt: new Date().toISOString() },
       },
     );
   }
 
+  async enqueue(id: string, payload: import("./build.server").BuildPayload) {
+    await this.database.collection("story_jobs").updateOne(
+      { id },
+      {
+        $setOnInsert: {
+          id,
+          payload,
+          state: "queued",
+          availableAt: new Date(),
+          createdAt: new Date(),
+        },
+      },
+      { upsert: true },
+    );
+  }
+
   async progress(id: string, stage: string) {
     const result = await this.versions.updateOne(
-      { id, status: "building" },
+      { id, status: "building", ...(this.lease ? { lease: this.lease } : {}) },
       {
         $set: { stage, stageStartedAt: new Date().toISOString() },
         $unset: { outputCharacters: "", lastOutputAt: "" },
@@ -287,14 +306,14 @@ export class DraftStore {
 
   async complete(id: string, draft: StoryDraft, saidCheck: { claimed: number; confirmed: number }) {
     await this.versions.updateOne(
-      { id, status: "building" },
+      { id, status: "building", ...(this.lease ? { lease: this.lease } : {}) },
       { $set: { status: "complete", draft, saidCheck, finishedAt: new Date().toISOString() } },
     );
   }
 
   async fail(id: string, error: string) {
     await this.versions.updateOne(
-      { id, status: "building" },
+      { id, status: "building", ...(this.lease ? { lease: this.lease } : {}) },
       { $set: { status: "failed", error, finishedAt: new Date().toISOString() } },
     );
   }

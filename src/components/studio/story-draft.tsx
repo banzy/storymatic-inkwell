@@ -138,6 +138,13 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
           />{" "}
           This text includes other speakers or editorial suggestions
         </label>
+        {mixed && (
+          <p className="text-sm text-muted-foreground">
+            Label speaker turns with [author | Name], [editor | Name] or [unknown | Name] on
+            separate lines. These are your explicit attributions. Unlabelled passages remain
+            unidentified.
+          </p>
+        )}
         <label htmlFor="story-talk" className="sr-only">
           Your story, in your words
         </label>

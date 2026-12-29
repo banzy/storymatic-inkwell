@@ -1,3 +1,4 @@
+import { authorEvidence } from "./attribution";
 import { activeModel, generateStructuredResponse } from "../engine/provider.server";
 import {
   allElements,
@@ -79,7 +80,7 @@ export function buildDraftInput(
   const words = sources
     .map(
       (source, index) =>
-        `--- Author, part ${index + 1} ---\n${source.attribution === "mixed" ? "[Mixed transcript. Quotes do not establish author approval.]\n" : ""}${source.text}`,
+        `--- Author, part ${index + 1} ---\n${source.attribution === "mixed" ? "[Mixed transcript. Only explicitly marked [author] blocks establish author statements. [editor] blocks are suggestions. Unlabelled content is unknown. Never infer approval.]\n" : ""}${source.text}`,
     )
     .join("\n\n");
   const parts = [
@@ -108,6 +109,15 @@ export type DraftGenerator = (system: string, input: string) => Promise<unknown>
 /** Upper bound on the author's words sent in one build (roughly a five-hour explanation is ~300k). */
 export const MAX_SOURCE_CHARACTERS = 1_200_000;
 
+export type BuildPayload = {
+  projectId: string;
+  format: StoryFormat;
+  sources: AuthorSource[];
+  previous: DraftVersion | null;
+  version: DraftVersion;
+  change: ChangeProposal | null;
+};
+
 export class DraftBuilder {
   constructor(
     readonly store: DraftStore,
@@ -118,7 +128,7 @@ export class DraftBuilder {
   /** Records a new version and returns it at once; the build itself continues in the background. */
   async start(projectId: string, format: StoryFormat, changeId?: string, approved?: number[]) {
     const { version, run } = await this.prepare(projectId, format, changeId, approved);
-    void run();
+    await this.store.enqueue(version.id, (run as unknown as { payload: BuildPayload }).payload);
     return version;
   }
 
@@ -196,104 +206,110 @@ export class DraftBuilder {
       }
       if (change.kind !== "learned") await this.store.addTalk(projectId, change.id, change.text);
     }
-    const run = async () => {
-      let interrupted = false;
-      let currentStage = "";
-      try {
-        const prior = previous?.draft?.work;
-        const ids = prior && change && previous?.format === format ? targets(prior, change) : [];
-        const input =
-          buildDraftInput(sources, format, previous?.draft ?? null, change) +
-          (previous?.draft?.editorial
-            ? "\nPrevious author constraints. Retain unless explicitly superseded.\n" +
-              JSON.stringify(
-                previous.draft.editorial.plan.boundaries.filter((b) => b.kind !== "tentative"),
-              )
-            : "") +
-          (this.generate ? "" : await this.store.researchContext(projectId));
-        const { wire: raw, editorial } = this.generate
-          ? { wire: await this.generate(DRAFT_PROMPT, input), editorial: undefined }
-          : await ghostwrite(
-              DRAFT_PROMPT,
-              input,
-              sources.map((source) => source.text),
-              (options) =>
-                this.store.checkpoint(projectId, version.model, options, async () => {
-                  try {
-                    const stage = currentStage;
-                    return await (this.request ?? generateStructuredResponse)({
-                      ...options,
-                      onOutput: (characters) => {
-                        void this.store
-                          .recordOutput(version.id, stage, characters)
-                          .catch(() => undefined);
-                      },
-                    });
-                  } catch (error) {
-                    interrupted = true;
-                    throw error;
-                  }
-                }),
-              (stage) => {
-                currentStage = stage;
-                return this.store.progress(version.id, stage);
-              },
-              prior,
-              ids,
-              previous?.draft?.editorial?.plan.boundaries,
-              process.env["STORYMATIC_PUBLIC_RESEARCH"] === "1" ? research : undefined,
-              change ?? undefined,
-            );
-        const work = raw as Work;
-        const claimed = editorial ? resolution(allElements(toStoryDraft(work))).said : undefined;
-        if (editorial) {
-          for (const e of [...work.elements, ...work.scenes]) {
-            if (
-              e.origin === "said" &&
-              (e.quote.length < 3 ||
-                !sources.some((s) => s.attribution !== "mixed" && s.text.includes(e.quote)))
-            )
-              e.origin = "deduced";
-            if (e.origin !== "said") e.quote = "";
-          }
-        }
-        const parsed = editorial
-          ? { success: true as const, data: work }
-          : wireDraftSchema.safeParse(raw);
-        if (!parsed.success)
-          throw new Error("The draft came back incomplete. Your words are saved; build again.");
-        const problems = draftCompletenessErrors(parsed.data);
-        if (problems.length)
-          throw new Error(
-            `The draft came back incomplete: ${problems.join("; ")}. Your words are saved; build again.`,
-          );
-        const authorWords = sources
-          .filter((source) => source.attribution !== "mixed")
-          .map((source) => source.text)
-          .join("\n\n");
-        const typed = toStoryDraft(parsed.data);
-        const draft = verifyOrigins(typed, authorWords);
-        if (editorial) {
-          draft.editorial = editorial;
-          draft.work = work;
-        }
-        await this.store.complete(version.id, draft, {
-          claimed: claimed ?? resolution(allElements(typed)).said,
-          confirmed: resolution(allElements(draft)).said,
-        });
-        if (editorial) await this.store.clearSteps(projectId).catch(() => undefined);
-      } catch (error) {
-        // A structurally rejected response must never be replayed as a successful retry.
-        if (!interrupted && !this.generate)
-          await this.store.clearSteps(projectId).catch(() => undefined);
-        await this.store
-          .fail(
-            version.id,
-            error instanceof Error ? error.message : "The draft build did not finish.",
-          )
-          .catch(() => undefined);
-      }
-    };
+    const payload = { projectId, format, sources, previous, version, change };
+    const run = Object.assign(() => this.execute(payload), { payload });
     return { version, run };
+  }
+
+  async execute({ projectId, format, sources, previous, version, change }: BuildPayload) {
+    let interrupted = false;
+    let currentStage = "";
+    try {
+      const prior = previous?.draft?.work;
+      const ids = prior && change && previous?.format === format ? targets(prior, change) : [];
+      const input =
+        buildDraftInput(sources, format, previous?.draft ?? null, change) +
+        (previous?.draft?.editorial
+          ? "\nPrevious author constraints. Retain unless explicitly superseded.\n" +
+            JSON.stringify(
+              previous.draft.editorial.plan.boundaries.filter((b) => b.kind !== "tentative"),
+            )
+          : "") +
+        (this.generate ? "" : await this.store.researchContext(projectId));
+      const { wire: raw, editorial } = this.generate
+        ? { wire: await this.generate(DRAFT_PROMPT, input), editorial: undefined }
+        : await ghostwrite(
+            DRAFT_PROMPT,
+            input,
+            sources.map((source) => source.text),
+            (options) =>
+              this.store.checkpoint(projectId, version.model, options, async () => {
+                try {
+                  const stage = currentStage;
+                  return await (this.request ?? generateStructuredResponse)({
+                    ...options,
+                    onOutput: (characters) => {
+                      void this.store
+                        .recordOutput(version.id, stage, characters)
+                        .catch(() => undefined);
+                    },
+                  });
+                } catch (error) {
+                  interrupted = true;
+                  throw error;
+                }
+              }),
+            (stage) => {
+              currentStage = stage;
+              return this.store.progress(version.id, stage);
+            },
+            prior,
+            ids,
+            previous?.draft?.editorial?.plan.boundaries,
+            process.env["STORYMATIC_PUBLIC_RESEARCH"] === "1" ? research : undefined,
+            change ?? undefined,
+          );
+      const work = raw as Work;
+      const claimed = editorial ? resolution(allElements(toStoryDraft(work))).said : undefined;
+      if (editorial) {
+        for (const e of [...work.elements, ...work.scenes]) {
+          if (
+            e.origin === "said" &&
+            (e.quote.length < 3 ||
+              !sources.some((s) =>
+                authorEvidence(s.text, s.attribution === "mixed").some((part) =>
+                  part.includes(e.quote),
+                ),
+              ))
+          )
+            e.origin = "deduced";
+          if (e.origin !== "said") e.quote = "";
+        }
+      }
+      const parsed = editorial
+        ? { success: true as const, data: work }
+        : wireDraftSchema.safeParse(raw);
+      if (!parsed.success)
+        throw new Error("The draft came back incomplete. Your words are saved; build again.");
+      const problems = draftCompletenessErrors(parsed.data);
+      if (problems.length)
+        throw new Error(
+          `The draft came back incomplete: ${problems.join("; ")}. Your words are saved; build again.`,
+        );
+      const authorWords = sources
+        .flatMap((source) => authorEvidence(source.text, source.attribution === "mixed"))
+        .join("\n\n");
+      const typed = toStoryDraft(parsed.data);
+      const draft = verifyOrigins(typed, authorWords);
+      if (editorial) {
+        draft.editorial = editorial;
+        draft.work = work;
+      }
+      await this.store.complete(version.id, draft, {
+        claimed: claimed ?? resolution(allElements(typed)).said,
+        confirmed: resolution(allElements(draft)).said,
+      });
+      if (editorial) await this.store.clearSteps(projectId).catch(() => undefined);
+    } catch (error) {
+      // A structurally rejected response must never be replayed as a successful retry.
+      if (!interrupted && !this.generate)
+        await this.store.clearSteps(projectId).catch(() => undefined);
+      await this.store
+        .fail(
+          version.id,
+          error instanceof Error ? error.message : "The draft build did not finish.",
+        )
+        .catch(() => undefined);
+    }
   }
 }

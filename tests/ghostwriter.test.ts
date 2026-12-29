@@ -587,3 +587,76 @@ test("mixed source labels are included in generation context", () => {
     /Mixed transcript/,
   );
 });
+
+import { authorEvidence, transcriptParts } from "../src/lib/draft/attribution";
+import { mergeStructural } from "../src/lib/draft/revision";
+test("speaker attribution preserves exact offsets and excludes editorial advice", () => {
+  const text =
+    "Unidentified introduction\n[editor | Alex]\nMake him guilty.\n[author | Vicent]\nHe is innocent.\n";
+  const parts = transcriptParts(text);
+  for (const part of parts) assert.equal(text.slice(part.start, part.end), part.text);
+  assert.equal(parts[1]?.speaker, "Alex");
+  assert.deepEqual(authorEvidence(text, true), ["\nHe is innocent.\n"]);
+});
+test("structural merge applies only approved additions and removals", () => {
+  const before = happyVille();
+  const addition = {
+    ...(before.elements.find((e) => e.kind === "world") ?? before.elements[0]!),
+    id: "garden",
+    kind: "world" as const,
+    title: "Garden",
+    people: [],
+    links: [],
+  };
+  const change = {
+    impact: { impacts: [{ section: "World", label: "Garden", action: "add", why: "Approved" }] },
+  } as Parameters<typeof mergeStructural>[2];
+  const result = mergeStructural(before, { ...before, elements: [addition], scenes: [] }, change);
+  assert.deepEqual(result.scenes, before.scenes);
+  assert.deepEqual(result.elements.slice(0, -1), before.elements);
+  assert.equal(result.elements.at(-1)?.id, "garden");
+  assert.throws(
+    () =>
+      mergeStructural(
+        before,
+        { ...before, elements: [{ ...addition, title: "Unapproved" }], scenes: [] },
+        change,
+      ),
+    /Unapproved/,
+  );
+});
+
+test(
+  "queued builds survive builder replacement and stale workers cannot publish",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    await client.connect();
+    const db = client.db("storymatic_queue_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    try {
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "Queue", owner_id: "local", deleted_at: null });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), words);
+      const queued = await new DraftBuilder(store).start(projectId, "novel");
+      const job = await db.collection("story_jobs").findOne({ id: queued.id });
+      assert.ok(job?.["payload"]);
+      await db
+        .collection("story_drafts")
+        .updateOne({ id: queued.id }, { $set: { lease: "current" } });
+      await new DraftStore(db, "expired").fail(queued.id, "Old worker");
+      assert.equal((await store.getVersion(projectId, queued.version))?.status, "building");
+      const answers = [plan, happyVille(), review];
+      const worker = new DraftBuilder(new DraftStore(db, "current"), undefined, async () =>
+        answers.shift(),
+      );
+      await worker.execute(job!["payload"] as Parameters<DraftBuilder["execute"]>[0]);
+      assert.equal((await store.getVersion(projectId, queued.version))?.status, "complete");
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
