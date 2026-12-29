@@ -109,18 +109,18 @@ test("draft completeness rejects missing essentials and unplaced scenes", () => 
 
 test("'you said it' requires an exact quote from the author's words", () => {
   const draft = verifyOrigins(toStoryDraft(wire()), AUTHOR);
-  assert.equal(draft.premise.origin, "said");
+  assert.equal(draft.premise.origin, "review");
   assert.equal(
     draft.characters[0]?.origin,
-    "said",
+    "review",
     "typographic quotes and spacing are normalized",
   );
-  assert.equal(draft.characters[1]?.origin, "deduced", "an invented quote is not the author's");
+  assert.equal(draft.characters[1]?.origin, "review", "an invented quote needs review");
   assert.equal(draft.characters[1]?.quote, "");
   assert.equal(draft.secrets[0]?.quote, "", "only 'said' elements keep quotes");
   const counts = resolution(allElements(draft));
-  assert.equal(counts.said + counts.deduced + counts.invented, counts.total);
-  assert.equal(counts.said, 2);
+  assert.equal(counts.said + counts.deduced + counts.invented + counts.review, counts.total);
+  assert.equal(counts.said, 0);
 });
 
 test("the build input carries every part of the author's words and the previous draft", () => {
@@ -185,11 +185,11 @@ test(
 
       const first = await builder.buildNow(projectId, "novel");
       assert.equal(first.status, "complete");
-      assert.deepEqual(first.saidCheck, { claimed: 3, confirmed: 2 });
+      assert.deepEqual(first.saidCheck, { claimed: 3, confirmed: 0 });
       assert.equal(first.version, 1);
       assert.equal(first.basedOnVersion, null);
       assert.equal(first.sourceEntries, 2);
-      assert.equal(first.draft?.characters[1]?.origin, "deduced");
+      assert.equal(first.draft?.characters[1]?.origin, "review");
       assert.match(inputs[0]!, /Mara, the lock keeper[\s\S]*delayed the flood warning/);
 
       await store.addTalk(projectId, randomUUID(), "Actually, Elena knew all along.");
@@ -461,3 +461,18 @@ test(
     }
   },
 );
+
+test("a real quote cannot establish invented surrounding details", () => {
+  const draft = toStoryDraft(wire());
+  draft.premise = {
+    title: "Premise",
+    text: "Mara, the lock keeper, delayed the flood warning to protect her sister Elena.",
+    origin: "said",
+    quote: "delayed the flood warning",
+  };
+  assert.equal(verifyOrigins(draft, AUTHOR).premise.origin, "said");
+  draft.premise.text += " She fled to Mars.";
+  const checked = verifyOrigins(draft, AUTHOR).premise;
+  assert.equal(checked.origin, "review");
+  assert.equal(checked.quote, "delayed the flood warning");
+});

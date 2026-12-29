@@ -2,6 +2,7 @@ import { authorEvidence } from "./attribution";
 import { activeModel, generateStructuredResponse } from "../engine/provider.server";
 import {
   allElements,
+  claimsAreVerbatim,
   isStale,
   draftCompletenessErrors,
   ELEMENT_FIELD_GUIDE,
@@ -274,7 +275,7 @@ export class DraftBuilder {
                 ),
               ))
           )
-            e.origin = "deduced";
+            e.origin = "review";
           if (e.origin !== "said") e.quote = "";
         }
       }
@@ -291,6 +292,30 @@ export class DraftBuilder {
       const authorWords = sources
         .flatMap((source) => authorEvidence(source.text, source.attribution === "mixed"))
         .join("\n\n");
+      if (editorial) {
+        for (const e of [...work.elements, ...work.scenes]) {
+          if (e.origin !== "said") continue;
+          const claims =
+            "kind" in e
+              ? [
+                  e.text,
+                  e.detail,
+                  ...e.people,
+                  ...(e.kind === "character" ? [e.title, e.desire, e.fear, e.contradiction] : []),
+                ]
+              : [
+                  e.summary,
+                  e.pov,
+                  ...e.people,
+                  ...e.threads,
+                  e.knowledge,
+                  e.when,
+                  e.turn,
+                  ...e.awareness.map((a) => a.evidence),
+                ];
+          if (!claimsAreVerbatim(authorWords, claims)) e.origin = "review";
+        }
+      }
       const typed = toStoryDraft(parsed.data);
       const draft = verifyOrigins(typed, authorWords);
       if (editorial) {

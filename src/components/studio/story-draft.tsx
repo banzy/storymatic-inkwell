@@ -369,6 +369,7 @@ export function DraftAtGlance({ projectId }: { projectId: string }) {
 
 const originStyles: Record<Origin, { dot: string; bar: string }> = {
   said: { dot: "bg-primary", bar: "bg-primary" },
+  review: { dot: "bg-amber-500", bar: "bg-amber-500" },
   deduced: { dot: "bg-primary/45", bar: "bg-primary/45" },
   invented: {
     dot: "border border-dashed border-muted-foreground bg-transparent",
@@ -433,7 +434,11 @@ function Origined({
           />
           {originLabels[origin]}
         </span>
-        {origin === "said" && quote && <q className="italic">{quote}</q>}
+        {quote && (
+          <span>
+            Matching author excerpt: <q className="italic">{quote}</q> · check surrounding details
+          </span>
+        )}
       </p>
     </div>
   );

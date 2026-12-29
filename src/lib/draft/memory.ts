@@ -28,7 +28,7 @@ const keyOf = (value: string) => value.trim().toLocaleLowerCase();
 function authorDecisions(draft: StoryDraft): string[] {
   const said: [string, string][] = [];
   const take = (label: string, e: { origin: string; quote: string }) => {
-    if (e.origin === "said" && e.quote) said.push([label, e.quote]);
+    if (e.quote) said.push([label, e.quote]);
   };
   take("Premise", draft.premise);
   take("Ending", draft.ending);

@@ -37,7 +37,8 @@ try {
     .collection("projects")
     .insertOne({ id: projectId, title: "Evaluation", owner_id: "local", deleted_at: null });
   const store = new DraftStore(db);
-  await store.addTalk(projectId, randomUUID(), source, "mixed");
+  const attribution = process.env["STORYMATIC_EVAL_AUTHOR_INPUT"] === "1" ? "author" : "mixed";
+  await store.addTalk(projectId, randomUUID(), source, attribution);
   const builder = new DraftBuilder(store, undefined, async (options) => {
     const key = hash(
       JSON.stringify([
@@ -80,6 +81,7 @@ try {
   const report = {
     model,
     mode,
+    attribution,
     summary: work
       ? {
           characters: work.elements.filter((e) => e.kind === "character").length,

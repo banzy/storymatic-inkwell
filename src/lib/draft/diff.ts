@@ -10,7 +10,7 @@ export type DraftDiff = {
   sharpened: DraftChange[];
 };
 
-const rank: Record<Origin, number> = { invented: 0, deduced: 1, said: 2 };
+const rank: Record<Origin, number> = { invented: 0, review: 0, deduced: 1, said: 2 };
 
 type Item = { id?: string; section: string; label: string; content: string; origin: Origin };
 
