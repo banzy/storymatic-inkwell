@@ -923,7 +923,16 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
           <ProposalPanel
             key={`${mode}-${meta.version}`}
             mode={mode}
-            suggestions={draft.editorial?.review.proposals ?? []}
+            suggestions={[
+              ...(draft.editorial?.review.proposals ?? []),
+              ...(mode === "change"
+                ? (draft.editorial?.review.violations ?? []).map((issue) => ({
+                    change: issue,
+                    reason: "Editorial finding to review",
+                    cost: "The proposed fix is a suggestion; review the consequences before applying.",
+                  }))
+                : []),
+            ]}
             projectId={projectId}
             disabled={shown !== complete[0]?.version || isBuilding(latest, now)}
           />

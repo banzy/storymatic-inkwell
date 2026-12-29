@@ -111,7 +111,12 @@ export function buildMemory(
   }
 
   const decisions = authorDecisions(draft);
-  if (decisions.length) lines.push("", "THE AUTHOR'S OWN WORDS (fixed points):", ...decisions);
+  if (decisions.length)
+    lines.push(
+      "",
+      "THE AUTHOR'S OWN WORDS (source excerpts; do not assume every excerpt is a confirmed decision):",
+      ...decisions,
+    );
 
   const text = lines.join("\n");
   const consulted =

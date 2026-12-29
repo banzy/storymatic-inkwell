@@ -476,3 +476,17 @@ test("a real quote cannot establish invented surrounding details", () => {
   assert.equal(checked.origin, "review");
   assert.equal(checked.quote, "delayed the flood warning");
 });
+
+test("verbatim sentences can be combined without certifying new sentences", () => {
+  const draft = toStoryDraft(wire());
+  const source = "The river is rising. The bridge is closed.";
+  draft.premise = {
+    title: "Premise",
+    text: "The bridge is closed. The river is rising.",
+    origin: "said",
+    quote: "The bridge is closed.",
+  };
+  assert.equal(verifyOrigins(draft, source).premise.origin, "said");
+  draft.premise.text += " Mara opened the dam.";
+  assert.equal(verifyOrigins(draft, source).premise.origin, "review");
+});

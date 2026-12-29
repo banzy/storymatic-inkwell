@@ -358,7 +358,12 @@ type Sourced = { origin: Origin; quote: string };
  */
 export function claimsAreVerbatim(authorWords: string, claims: string[]) {
   const haystack = normalizeForMatch(authorWords);
-  return claims.filter((c) => c.trim()).every((c) => haystack.includes(normalizeForMatch(c)));
+  return claims
+    .filter((c) => c.trim())
+    .every((claim) => {
+      const fragments = claim.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [claim];
+      return fragments.every((fragment) => haystack.includes(normalizeForMatch(fragment)));
+    });
 }
 
 export function verifyOrigins(draft: StoryDraft, authorWords: string): StoryDraft {
