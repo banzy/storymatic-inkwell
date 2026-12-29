@@ -21,7 +21,25 @@ const before: Work = {
   notes: "",
   voice: "Plain third person",
   openQuestions: [],
-  scenes: [],
+  scenes: [
+    {
+      id: "scene_old",
+      unit: "Chapter 1",
+      title: "Old path",
+      summary: "The gardener crosses the garden.",
+      pov: "Gardener",
+      people: ["Gardener"],
+      threads: [],
+      knowledge: "The key is still hidden.",
+      origin: "invented",
+      quote: "",
+      links: [],
+      when: "Morning",
+      chronology: 1,
+      turn: "The gardener finds footprints.",
+      awareness: [],
+    },
+  ],
   elements: [
     {
       ...base,
@@ -30,11 +48,42 @@ const before: Work = {
       title: "Garden",
       text: "A courtyard with a locked gate.",
     },
+    { ...base, id: "shed_old", kind: "world", title: "Old shed", text: "A shed will be removed." },
+    {
+      ...base,
+      id: "gardener",
+      kind: "character",
+      title: "Gardener",
+      text: "A gardener",
+      desire: "Find the key",
+      fear: "Losing the garden",
+      contradiction: "Avoids the gate",
+    },
+    {
+      ...base,
+      id: "chapter",
+      kind: "unit",
+      title: "Chapter 1",
+      text: "The gardener finds footprints.",
+    },
   ],
 };
 const change = {
   impact: {
     impacts: [
+      { section: "World", label: "Old shed", action: "remove", why: "Replace the shed." },
+      {
+        section: "Scenes",
+        label: "Chapter 1 · Old path",
+        action: "rework",
+        why: "Reflect the new shed.",
+      },
+      {
+        section: "Scenes",
+        label: "Chapter 1 · New door",
+        action: "add",
+        why: "Add a scene inside the shed.",
+      },
       {
         section: "World",
         label: "Shed",
@@ -46,7 +95,7 @@ const change = {
 } as ChangeProposal;
 const raw = await generateStructuredResponse({
   system:
-    "You are testing Storymatic structural patches. Return only the approved new entry in elements and no scenes. Give it a new id. Keep other top-level values. No unchanged entries. All unused fields are empty strings or arrays.",
+    "You are testing Storymatic structural patches. Return only approved updates and new entries, omitting removed and untouched entries. Keep old ids for updates, assign new ids for additions. Keep other top-level values. All unused fields are empty strings or arrays.",
   input: JSON.stringify({ before, change }),
   schemaName: "storymatic_patch_test",
   schema: workJSON,
@@ -63,4 +112,4 @@ await writeFile(
   JSON.stringify({ model: activeModel(), patch, passed: true }, null, 2),
   { mode: 0o600 },
 );
-console.log(activeModel(), "approved addition merged, original entry unchanged");
+console.log(activeModel(), "complex approved patch merged, original entry unchanged");

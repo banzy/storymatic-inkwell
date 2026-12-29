@@ -127,7 +127,7 @@ export class DraftBuilder {
 
   /** Records a new version and returns it at once; the build itself continues in the background. */
   async start(projectId: string, format: StoryFormat, changeId?: string, approved?: number[]) {
-    const { version, run } = await this.prepare(projectId, format, changeId, approved);
+    const { version, run } = await this.prepare(projectId, format, changeId, approved, true);
     await this.store.enqueue(version.id, (run as unknown as { payload: BuildPayload }).payload);
     return version;
   }
@@ -144,6 +144,7 @@ export class DraftBuilder {
     format: StoryFormat,
     changeId?: string,
     approved?: number[],
+    durable = false,
   ) {
     await this.store.project(projectId);
     let change: ChangeProposal | null = null;
@@ -198,6 +199,7 @@ export class DraftBuilder {
       sourceEntries: sources.length,
       basedOnVersion: previous?.version ?? null,
       ...(change ? { retryChange: change } : {}),
+      ...(durable ? { queuedInput: { projectId, format, sources, previous, change } } : {}),
     });
     if (change && !retry) {
       if (!(await this.store.settleChange(change.id, "applied", change.approved))) {

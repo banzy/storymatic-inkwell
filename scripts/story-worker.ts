@@ -27,6 +27,48 @@ process.on("SIGINT", () => {
 });
 try {
   while (!stop) {
+    // Repair an interrupted enqueue from the snapshot stored atomically with the version.
+    const candidates = await db
+      .collection("story_drafts")
+      .find(
+        {
+          status: "building",
+          queuedInput: { $exists: true },
+          createdAt: { $lt: new Date(Date.now() - 10000).toISOString() },
+        },
+        { sort: { createdAt: 1 } },
+      )
+      .toArray();
+    const known = await jobs.distinct("id", { id: { $in: candidates.map((v) => v["id"]) } });
+    const orphan = candidates.find((v) => !known.includes(v["id"]));
+    if (orphan) {
+      const existing = await jobs.findOne({ id: orphan["id"] });
+      if (!existing) {
+        const snapshot = orphan["queuedInput"] as Omit<BuildPayload, "version">;
+        if (snapshot.change) {
+          const store = new DraftStore(db);
+          const saved = await store.getChange(snapshot.projectId, snapshot.change.id);
+          if (
+            saved?.status === "proposed" &&
+            !(await store.settleChange(saved.id, "applied", snapshot.change.approved))
+          ) {
+            await store.fail(String(orphan["id"]), "The approved change is no longer available.");
+            continue;
+          }
+          if (saved?.status === "discarded" || !saved) {
+            await store.fail(String(orphan["id"]), "The approved change is no longer available.");
+            continue;
+          }
+          if (snapshot.change.kind !== "learned")
+            await store.addTalk(snapshot.projectId, snapshot.change.id, snapshot.change.text);
+        }
+        const { queuedInput: _snapshot, _id: _id, ...version } = orphan;
+        await new DraftStore(db).enqueue(String(orphan["id"]), {
+          ...snapshot,
+          version: version as BuildPayload["version"],
+        });
+      }
+    }
     const lease = randomUUID();
     const job = await jobs.findOneAndUpdate(
       { state: { $in: ["queued", "running"] }, availableAt: { $lte: new Date() } },

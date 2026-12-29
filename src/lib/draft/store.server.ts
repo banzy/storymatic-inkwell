@@ -196,6 +196,7 @@ export class DraftStore {
     sourceEntries: number;
     basedOnVersion: number | null;
     retryChange?: ChangeProposal;
+    queuedInput?: Omit<import("./build.server").BuildPayload, "version">;
   }): Promise<DraftVersion> {
     await this.versions.createIndex({ projectId: 1, version: 1 }, { unique: true });
     const latest = await this.versions.findOne(
@@ -307,14 +308,20 @@ export class DraftStore {
   async complete(id: string, draft: StoryDraft, saidCheck: { claimed: number; confirmed: number }) {
     await this.versions.updateOne(
       { id, status: "building", ...(this.lease ? { lease: this.lease } : {}) },
-      { $set: { status: "complete", draft, saidCheck, finishedAt: new Date().toISOString() } },
+      {
+        $set: { status: "complete", draft, saidCheck, finishedAt: new Date().toISOString() },
+        $unset: { queuedInput: "" },
+      },
     );
   }
 
   async fail(id: string, error: string) {
     await this.versions.updateOne(
       { id, status: "building", ...(this.lease ? { lease: this.lease } : {}) },
-      { $set: { status: "failed", error, finishedAt: new Date().toISOString() } },
+      {
+        $set: { status: "failed", error, finishedAt: new Date().toISOString() },
+        $unset: { queuedInput: "" },
+      },
     );
   }
 }

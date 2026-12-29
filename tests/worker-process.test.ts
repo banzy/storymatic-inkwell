@@ -64,9 +64,14 @@ test(
       const store = new DraftStore(db);
       await store.addTalk(projectId, randomUUID(), "A gardener finds a lost key.");
       const queued = await new DraftBuilder(store).start(projectId, "novel");
+      // Simulate process death after the version insert and before enqueue.
+      await db.collection("story_jobs").deleteOne({ id: queued.id });
       await db
-        .collection("story_jobs")
-        .updateOne({ id: queued.id }, { $set: { "payload.version.model": "claude-sonnet-5-6" } });
+        .collection("story_drafts")
+        .updateOne(
+          { id: queued.id },
+          { $set: { model: "claude-sonnet-5-6", createdAt: new Date(0).toISOString() } },
+        );
       const first = start();
       await waitFor(async () => requests > 0);
       const lease = (await db.collection("story_jobs").findOne({ id: queued.id }))!["lease"];
