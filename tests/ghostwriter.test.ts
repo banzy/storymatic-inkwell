@@ -711,3 +711,38 @@ test("approved insertions and moves preserve unedited scene contents", () => {
     /anchor/,
   );
 });
+
+test("awareness names resolve only to unambiguous exact character identities", async () => {
+  const { normalizeAwarenessReferences } = await import("../src/lib/draft/work");
+  const value = {
+    elements: [
+      { kind: "character", title: "Maro Quill", id: "maro" },
+      { kind: "character", title: "Maro Quill", id: "maro2" },
+      { kind: "character", title: "Ines Taro", id: "ines" },
+    ],
+    scenes: [
+      {
+        awareness: [
+          { who: "Maro Quill" },
+          { who: "Ines Taro" },
+          { who: "audience" },
+          { who: "maro" },
+        ],
+      },
+    ],
+  };
+  const normalized = normalizeAwarenessReferences(value) as typeof value;
+  assert.deepEqual(
+    normalized.scenes[0]?.awareness.map((a) => a.who),
+    ["Maro Quill", "ines", "audience", "maro"],
+  );
+  assert.equal(value.scenes[0]?.awareness[1]?.who, "Ines Taro");
+});
+
+test("structural retries do not consume editorial correction opportunities", async () => {
+  const malformed = { ...draft, scenes: [] };
+  const answers = [plan, malformed, malformed, draft, leak, draft, review];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async () => answers.shift());
+  assert.equal(result.editorial.review.violations.length, 0);
+  assert.equal(answers.length, 0);
+});

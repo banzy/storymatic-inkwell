@@ -3,7 +3,15 @@ import type { ChangeProposal } from "./change";
 import { research, type Lead } from "./research.server";
 import { z } from "zod/v4";
 import { generateStructuredResponse } from "../engine/provider.server";
-import { workErrors, workGuide, workJSON, workSchema, mergeRevision, type Work } from "./work";
+import {
+  normalizeAwarenessReferences,
+  workErrors,
+  workGuide,
+  workJSON,
+  workSchema,
+  mergeRevision,
+  type Work,
+} from "./work";
 const line = z.string().trim().min(1).max(1800);
 const planSchema = z.strictObject({
   interpretation: z.string().trim().min(1).max(12000),
@@ -186,7 +194,9 @@ export async function ghostwrite(
       : "";
   let fixes: string[] = [];
   let previous = "";
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let structuralFailures = 0;
+  let reviews = 0;
+  for (let attempt = 0; attempt < 5; attempt++) {
     await progress(attempt ? "Revising the draft" : "Developing characters, plots and scenes");
     const raw = await request({
       system: common + "\n" + system + "\n" + workGuide + scope,
@@ -203,10 +213,11 @@ export async function ghostwrite(
       effort: "high",
       timeoutMs: 900000,
     });
-    const parsed = workSchema.safeParse(raw);
+    const parsed = workSchema.safeParse(normalizeAwarenessReferences(raw));
     if (!parsed.success) {
       previous = JSON.stringify(raw);
       fixes = parsed.error.issues.slice(0, 10).map((i) => i.path.join(".") + " " + i.message);
+      if (++structuralFailures >= 3) break;
       continue;
     }
     let wire = parsed.data;
@@ -216,6 +227,7 @@ export async function ghostwrite(
       } catch (error) {
         previous = JSON.stringify(wire);
         fixes = [error instanceof Error ? error.message : "Invalid revision"];
+        if (++structuralFailures >= 3) break;
         continue;
       }
     } else if (prior && ids.length) {
@@ -224,6 +236,7 @@ export async function ghostwrite(
       } catch {
         previous = JSON.stringify(wire);
         fixes = ["Return exactly the approved ids with their original entry types."];
+        if (++structuralFailures >= 3) break;
         continue;
       }
     }
@@ -234,7 +247,10 @@ export async function ghostwrite(
       plan.boundaries.filter((b) => b.kind === "withheld").map((b) => b.quote),
     );
     if (prior && change) fixes.push(...revisionErrors(prior, wire, change));
-    if (fixes.length) continue;
+    if (fixes.length) {
+      if (++structuralFailures >= 3) break;
+      continue;
+    }
     await progress("Checking continuity, secrets and author decisions");
     const review = await editorialPass(
       "storymatic_review",
@@ -245,7 +261,8 @@ export async function ghostwrite(
     if (new Set(review.assessment.map((a) => a.dimension)).size !== 5)
       throw new Error("The editorial review missed a dimension.");
     fixes = review.violations;
-    if (!fixes.length || attempt === 2)
+    reviews++;
+    if (!fixes.length || reviews === 3 || attempt === 4)
       return { wire, editorial: { plan, review, ...evidence, revised: attempt > 0 } };
   }
   throw new Error(

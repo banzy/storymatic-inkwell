@@ -275,3 +275,37 @@ export function knowledgeAt(work: Work, sceneId: string, observer: string) {
   }
   return [...states.values()];
 }
+
+/** Resolve exact, unambiguous character names emitted where a character ID was requested. */
+export function normalizeAwarenessReferences(value: unknown): unknown {
+  if (!value || typeof value !== "object") return value;
+  const input = value as { elements?: unknown; scenes?: unknown };
+  if (!Array.isArray(input.elements) || !Array.isArray(input.scenes)) return value;
+  const ids = new Map<string, string[]>();
+  for (const item of input.elements) {
+    if (!item || typeof item !== "object") continue;
+    const e = item as Record<string, unknown>;
+    if (e["kind"] !== "character" || typeof e["title"] !== "string" || typeof e["id"] !== "string")
+      continue;
+    const key = e["title"].trim().toLocaleLowerCase();
+    ids.set(key, [...(ids.get(key) ?? []), e["id"]]);
+  }
+  const copy = structuredClone(value) as {
+    scenes: Array<{ awareness?: Array<{ who?: unknown }> }>;
+  };
+  for (const scene of copy.scenes) {
+    if (!scene || !Array.isArray(scene.awareness)) continue;
+    for (const a of scene.awareness) {
+      if (!a || typeof a.who !== "string" || a.who === "audience") continue;
+      const matches = ids.get(a.who.trim().toLocaleLowerCase());
+      if (
+        matches?.length === 1 &&
+        !input.elements.some(
+          (e) => e && typeof e === "object" && (e as Record<string, unknown>)["id"] === a.who,
+        )
+      )
+        a.who = matches[0]!;
+    }
+  }
+  return copy;
+}
