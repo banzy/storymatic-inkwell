@@ -1,3 +1,5 @@
+import { revisionErrors } from "./revision";
+import type { ChangeProposal } from "./change";
 import { research, type Lead } from "./research.server";
 import { z } from "zod/v4";
 import { generateStructuredResponse } from "../engine/provider.server";
@@ -109,6 +111,7 @@ export async function ghostwrite(
   ids: string[] = [],
   earlier: EditorialReport["plan"]["boundaries"] = [],
   lookup?: typeof research,
+  change?: ChangeProposal,
 ): Promise<{ wire: Work; editorial: EditorialReport }> {
   async function editorialPass<T extends z.ZodType>(
     name: string,
@@ -219,6 +222,7 @@ export async function ghostwrite(
       prior,
       plan.boundaries.filter((b) => b.kind === "withheld").map((b) => b.quote),
     );
+    if (prior && change) fixes.push(...revisionErrors(prior, wire, change));
     if (fixes.length) continue;
     await progress("Checking continuity, secrets and author decisions");
     const review = await editorialPass(

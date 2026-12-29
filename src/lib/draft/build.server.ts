@@ -77,7 +77,10 @@ export function buildDraftInput(
   change: ChangeProposal | null = null,
 ) {
   const words = sources
-    .map((source, index) => `--- Author, part ${index + 1} ---\n${source.text}`)
+    .map(
+      (source, index) =>
+        `--- Author, part ${index + 1} ---\n${source.attribution === "mixed" ? "[Mixed transcript. Quotes do not establish author approval.]\n" : ""}${source.text}`,
+    )
     .join("\n\n");
   const parts = [
     FORMAT_GUIDE[format],
@@ -173,6 +176,10 @@ export class DraftBuilder {
         "Everything you've said together is longer than one draft build can read yet. Your words are saved.",
       );
     const previous = await this.store.latestComplete(projectId);
+    if (retry && previous?.version !== retry.basedOnVersion)
+      throw new DraftConflict(
+        "The approved change belongs to an older draft. Review its consequences again.",
+      );
     const version = await this.store.start({
       projectId,
       format,
@@ -235,6 +242,7 @@ export class DraftBuilder {
               ids,
               previous?.draft?.editorial?.plan.boundaries,
               process.env["STORYMATIC_PUBLIC_RESEARCH"] === "1" ? research : undefined,
+              change ?? undefined,
             );
         const work = raw as Work;
         const claimed = editorial ? resolution(allElements(toStoryDraft(work))).said : undefined;
@@ -242,7 +250,8 @@ export class DraftBuilder {
           for (const e of [...work.elements, ...work.scenes]) {
             if (
               e.origin === "said" &&
-              (e.quote.length < 3 || !sources.some((s) => s.text.includes(e.quote)))
+              (e.quote.length < 3 ||
+                !sources.some((s) => s.attribution !== "mixed" && s.text.includes(e.quote)))
             )
               e.origin = "deduced";
             if (e.origin !== "said") e.quote = "";
@@ -258,7 +267,10 @@ export class DraftBuilder {
           throw new Error(
             `The draft came back incomplete: ${problems.join("; ")}. Your words are saved; build again.`,
           );
-        const authorWords = sources.map((source) => source.text).join("\n\n");
+        const authorWords = sources
+          .filter((source) => source.attribution !== "mixed")
+          .map((source) => source.text)
+          .join("\n\n");
         const typed = toStoryDraft(parsed.data);
         const draft = verifyOrigins(typed, authorWords);
         if (editorial) {

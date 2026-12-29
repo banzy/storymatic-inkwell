@@ -73,6 +73,7 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
   const save = useServerFn(addStoryTalk);
   const build = useServerFn(buildStoryDraft);
   const [text, setText] = useState("");
+  const [mixed, setMixed] = useState(false);
   const [format, setFormat] = useState<StoryFormat | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef<{ id: string; text: string } | null>(null);
@@ -93,7 +94,7 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
             ? pending.current
             : { id: crypto.randomUUID(), text: trimmed };
         pending.current = request;
-        await save({ data: { projectId, ...request } });
+        await save({ data: { projectId, ...request, attribution: mixed ? "mixed" : "author" } });
         pending.current = null;
         setText((current) => (current.trim() === trimmed ? "" : current));
       }
@@ -128,6 +129,15 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
           run.mutate(true);
         }}
       >
+        <label className="block text-sm">
+          <input
+            type="checkbox"
+            checked={mixed}
+            onChange={(event) => setMixed(event.target.checked)}
+            disabled={busy}
+          />{" "}
+          This text includes other speakers or editorial suggestions
+        </label>
         <label htmlFor="story-talk" className="sr-only">
           Your story, in your words
         </label>

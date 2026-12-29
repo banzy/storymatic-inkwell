@@ -555,3 +555,35 @@ test(
     }
   },
 );
+
+import { revisionErrors } from "../src/lib/draft/revision";
+test("structural edits cannot change unapproved records", () => {
+  const before = happyVille();
+  const after = structuredClone(before);
+  after.elements = after.elements.filter((e) => e.id !== "hermann");
+  const change = {
+    impact: {
+      impacts: [{ section: "Characters", label: "Hermann", action: "remove", why: "Approved" }],
+    },
+  } as Parameters<typeof revisionErrors>[2];
+  assert.deepEqual(revisionErrors(before, after, change), []);
+  after.scenes[0]!.summary = "Unapproved rewrite";
+  assert.match(revisionErrors(before, after, change).join(), /Unapproved rewrite/);
+});
+test("mixed source labels are included in generation context", () => {
+  assert.match(
+    buildDraftInput(
+      [
+        {
+          id: "s",
+          text: "An editor proposes a new ending.",
+          createdAt: "2026",
+          attribution: "mixed",
+        },
+      ],
+      "novel",
+      null,
+    ),
+    /Mixed transcript/,
+  );
+});

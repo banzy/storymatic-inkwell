@@ -40,12 +40,16 @@ export const getStoryDraftVersion = createServerFn({ method: "GET" })
 export const addStoryTalk = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) =>
     project
-      .extend({ id: z.string().uuid(), text: z.string().trim().min(1).max(600_000) })
+      .extend({
+        id: z.string().uuid(),
+        text: z.string().trim().min(1).max(600_000),
+        attribution: z.enum(["author", "mixed"]).default("author"),
+      })
       .parse(input),
   )
   .handler(async ({ data }) => {
     const { store } = await services();
-    return store.addTalk(data.projectId, data.id, data.text);
+    return store.addTalk(data.projectId, data.id, data.text, data.attribution);
   });
 
 /** Step 1 of changing the fundamental: list the consequences. Nothing is rebuilt yet. */

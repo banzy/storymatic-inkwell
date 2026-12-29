@@ -37,7 +37,7 @@ try {
     .collection("projects")
     .insertOne({ id: projectId, title: "Evaluation", owner_id: "local", deleted_at: null });
   const store = new DraftStore(db);
-  await store.addTalk(projectId, randomUUID(), source);
+  await store.addTalk(projectId, randomUUID(), source, "mixed");
   const builder = new DraftBuilder(store, undefined, async (options) => {
     const key = hash(
       JSON.stringify([

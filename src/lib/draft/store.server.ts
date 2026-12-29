@@ -15,7 +15,12 @@ export class DraftConflict extends Error {}
 /** One piece of the author's own words, wherever it was said. */
 export type WrittenScene = { id: string; chapter: string; title: string; text: string };
 
-export type AuthorSource = { id: string; text: string; createdAt: string };
+export type AuthorSource = {
+  attribution?: "author" | "mixed";
+  id: string;
+  text: string;
+  createdAt: string;
+};
 
 /**
  * Story drafts live outside the book_engines aggregate: each build is an immutable
@@ -40,11 +45,16 @@ export class DraftStore {
   }
 
   /** Saves the author's words exactly as given. Repeating the same id is a no-op. */
-  async addTalk(projectId: string, id: string, text: string) {
+  async addTalk(
+    projectId: string,
+    id: string,
+    text: string,
+    attribution: "author" | "mixed" = "author",
+  ) {
     await this.project(projectId);
     await this.talk.updateOne(
       { id },
-      { $setOnInsert: { id, projectId, text, createdAt: new Date().toISOString() } },
+      { $setOnInsert: { id, projectId, text, attribution, createdAt: new Date().toISOString() } },
       { upsert: true },
     );
     const saved = await this.talk.findOne({ id }, { projection: { _id: 0 } });
@@ -53,6 +63,7 @@ export class DraftStore {
       id: saved.id,
       projectId: saved.projectId,
       text: saved.text,
+      attribution: saved.attribution ?? "author",
       createdAt: saved.createdAt,
     };
     return entry;
@@ -75,7 +86,8 @@ export class DraftStore {
       text: turn.text,
       createdAt: turn.createdAt,
     }));
-    const talk = (await this.listTalk(projectId)).map(({ id, text, createdAt }) => ({
+    const talk = (await this.listTalk(projectId)).map(({ id, text, createdAt, attribution }) => ({
+      attribution: attribution ?? "author",
       id,
       text,
       createdAt,
@@ -189,6 +201,18 @@ export class DraftStore {
     );
     if (latest && latest.status === "building" && !isStale(latest))
       throw new DraftConflict("A draft is already being built for this story.");
+    if (latest?.status === "building") {
+      await this.versions.updateOne(
+        { id: latest.id, status: "building" },
+        {
+          $set: {
+            status: "failed",
+            error: "Superseded after interruption",
+            finishedAt: new Date().toISOString(),
+          },
+        },
+      );
+    }
     const version: DraftVersion = {
       id: randomUUID(),
       ...input,

@@ -405,6 +405,7 @@ export function allElements(draft: StoryDraft): Sourced[] {
 }
 
 export type TalkEntry = {
+  attribution?: "author" | "mixed";
   id: string;
   projectId: string;
   text: string;
