@@ -1,0 +1,97 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
+import { MongoClient } from "mongodb";
+import { DraftBuilder } from "../src/lib/draft/build.server";
+import { DraftStore } from "../src/lib/draft/store.server";
+
+const waitFor = async (check: () => Promise<boolean>, timeout = 15000) => {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw Error("Timed out waiting for worker");
+};
+test(
+  "a killed worker is reclaimed by another process and reaches a terminal state",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"], timeout: 40000 },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    await client.connect();
+    const name = "storymatic_process_" + randomUUID().replaceAll("-", ""),
+      db = client.db(name),
+      projectId = randomUUID();
+    let requests = 0;
+    let reject = false;
+    const server = createServer((_req, res) => {
+      requests++;
+      if (reject) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "invalid_request_error", message: "synthetic test rejection" },
+          }),
+        );
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const processes: ChildProcess[] = [];
+    const start = () => {
+      const p = spawn(process.execPath, ["--import", "tsx", "scripts/story-worker.ts", "--once"], {
+        cwd: process.cwd(),
+        env: {
+          PATH: process.env["PATH"],
+          MONGODB_URI: process.env["STORYMATIC_TEST_MONGODB_URI"],
+          MONGODB_DB: name,
+          ANTHROPIC_API_KEY: "synthetic-test-key",
+          ANTHROPIC_MODEL: "claude-sonnet-5-6",
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:" + port,
+        },
+        stdio: "ignore",
+      });
+      processes.push(p);
+      return p;
+    };
+    try {
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "Synthetic", owner_id: "local", deleted_at: null });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), "A gardener finds a lost key.");
+      const queued = await new DraftBuilder(store).start(projectId, "novel");
+      await db
+        .collection("story_jobs")
+        .updateOne({ id: queued.id }, { $set: { "payload.version.model": "claude-sonnet-5-6" } });
+      const first = start();
+      await waitFor(async () => requests > 0);
+      const lease = (await db.collection("story_jobs").findOne({ id: queued.id }))!["lease"];
+      first.kill("SIGKILL");
+      await new Promise<void>((r) => first.once("exit", () => r()));
+      await db
+        .collection("story_jobs")
+        .updateOne({ id: queued.id }, { $set: { availableAt: new Date(0) } });
+      reject = true;
+      const second = start();
+      await waitFor(
+        async () =>
+          (await db.collection("story_jobs").findOne({ id: queued.id }))?.["state"] === "done",
+      );
+      const job = await db.collection("story_jobs").findOne({ id: queued.id });
+      assert.notEqual(job?.["lease"], lease);
+      assert.equal((await store.getVersion(projectId, queued.version))?.status, "failed");
+      await waitFor(async () => second.exitCode !== null);
+      assert.ok(requests >= 2);
+    } finally {
+      for (const p of processes) if (p.exitCode === null) p.kill("SIGKILL");
+      server.closeAllConnections();
+      server.close();
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
