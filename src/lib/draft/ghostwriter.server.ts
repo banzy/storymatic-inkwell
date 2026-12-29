@@ -196,6 +196,7 @@ export async function ghostwrite(
   let previous = "";
   let structuralFailures = 0;
   let reviews = 0;
+  let lastReviewed: { wire: Work; editorial: EditorialReport } | undefined;
   for (let attempt = 0; attempt < 5; attempt++) {
     await progress(attempt ? "Revising the draft" : "Developing characters, plots and scenes");
     const raw = await request({
@@ -261,11 +262,11 @@ export async function ghostwrite(
     if (new Set(review.assessment.map((a) => a.dimension)).size !== 5)
       throw new Error("The editorial review missed a dimension.");
     fixes = review.violations;
+    lastReviewed = { wire, editorial: { plan, review, ...evidence, revised: attempt > 0 } };
     reviews++;
     if (!fixes.length || reviews === 3 || attempt === 4)
       return { wire, editorial: { plan, review, ...evidence, revised: attempt > 0 } };
   }
-  throw new Error(
-    "The revised draft still has unresolved problems. " + fixes.slice(0, 3).join(" "),
-  );
+  if (lastReviewed) return lastReviewed;
+  throw new Error("The draft could not pass structural checks. " + fixes.slice(0, 3).join(" "));
 }

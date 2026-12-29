@@ -42,19 +42,31 @@ process.on("SIGINT", () => {
 try {
   while (!stop) {
     // Repair an interrupted enqueue from the snapshot stored atomically with the version.
-    const candidates = await db
+    const [orphan] = await db
       .collection("story_drafts")
-      .find(
+      .aggregate([
         {
-          status: "building",
-          queuedInput: { $exists: true },
-          createdAt: { $lt: new Date(Date.now() - 10000).toISOString() },
+          $match: {
+            status: "building",
+            queuedInput: { $exists: true },
+            createdAt: { $lt: new Date(Date.now() - 10000).toISOString() },
+          },
         },
-        { sort: { createdAt: 1 } },
-      )
+        {
+          $lookup: {
+            from: "story_jobs",
+            localField: "id",
+            foreignField: "id",
+            as: "queuedJobs",
+            pipeline: [{ $project: { _id: 1 } }, { $limit: 1 }],
+          },
+        },
+        { $match: { "queuedJobs.0": { $exists: false } } },
+        { $sort: { createdAt: 1 } },
+        { $limit: 1 },
+        { $unset: "queuedJobs" },
+      ])
       .toArray();
-    const known = await jobs.distinct("id", { id: { $in: candidates.map((v) => v["id"]) } });
-    const orphan = candidates.find((v) => !known.includes(v["id"]));
     if (orphan) {
       const existing = await jobs.findOne({ id: orphan["id"] });
       if (!existing) {

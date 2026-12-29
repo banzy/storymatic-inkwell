@@ -746,3 +746,12 @@ test("structural retries do not consume editorial correction opportunities", asy
   assert.equal(result.editorial.review.violations.length, 0);
   assert.equal(answers.length, 0);
 });
+
+test("structural failures during correction preserve the last reviewed valid draft", async () => {
+  const malformed = { ...draft, scenes: [] };
+  const answers = [plan, draft, leak, malformed, malformed, malformed];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async () => answers.shift());
+  assert.equal(result.wire.scenes.length, 1);
+  assert.deepEqual(result.editorial.review.violations, leak.violations);
+  assert.equal(answers.length, 0);
+});
