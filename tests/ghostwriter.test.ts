@@ -755,3 +755,82 @@ test("structural failures during correction preserve the last reviewed valid dra
   assert.deepEqual(result.editorial.review.violations, leak.violations);
   assert.equal(answers.length, 0);
 });
+
+test("editorial repairs target named entries and retain unrelated story content", async () => {
+  const original = happyVille();
+  original.scenes.find((s) => s.id === "stereo")!.id = "stereo_1";
+  const issue = { ...review, violations: ["stereo_1: the connection does not work."] };
+  const updated = {
+    ...original,
+    scenes: [
+      {
+        ...original.scenes.find((s) => s.id === "stereo_1")!,
+        summary: "Adam connects the stereo securely.",
+      },
+    ],
+    elements: [],
+  };
+  const answers = [plan, original, issue, updated, review];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async ({ system }) => {
+    const answer = answers.shift();
+    if (answer === updated) assert.match(system, /EDITORIAL PATCH/);
+    return answer;
+  });
+  assert.equal(
+    result.wire.scenes.find((s) => s.id === "stereo_1")?.summary,
+    "Adam connects the stereo securely.",
+  );
+  assert.deepEqual(result.wire.elements, original.elements);
+  assert.deepEqual(
+    result.wire.scenes.filter((s) => s.id !== "stereo_1"),
+    original.scenes.filter((s) => s.id !== "stereo_1"),
+  );
+  assert.equal(answers.length, 0);
+});
+
+test("editorial targets accept unique ID prefixes and reject ambiguous ones", async () => {
+  const { editorialTargets } = await import("../src/lib/draft/ghostwriter.server");
+  const work = happyVille();
+  work.scenes[0]!.id = "s22_public";
+  assert.deepEqual(editorialTargets(work, ["Correct s22: the copy is mislabeled."]), [
+    "s22_public",
+  ]);
+  work.scenes[1]!.id = "s22_private";
+  assert.deepEqual(editorialTargets(work, ["Correct s22: the copy is mislabeled."]), []);
+  assert.deepEqual(editorialTargets(work, ["Add a new scene s22_public"]), []);
+});
+
+test("worker retries transient network failures with bounded backoff only", async () => {
+  const { retryDelay } = await import("../src/lib/draft/worker-retry");
+  assert.deepEqual(
+    [0, 1, 2, 3].map((n) =>
+      retryDelay("Storymatic couldn't reach its writing assistance. Your writing is saved.", n),
+    ),
+    [5000, 10000, 20000, null],
+  );
+  assert.equal(retryDelay("Writing assistance rejected the account usage limit (400).", 0), null);
+  assert.equal(retryDelay("The draft came back incomplete.", 0), null);
+});
+
+test("invalid editorial patch falls back to the full reviewed candidate", async () => {
+  const original = happyVille();
+  original.scenes.find((s) => s.id === "stereo")!.id = "stereo_1";
+  const issue = { ...review, violations: ["stereo_1: the connection does not work."] };
+  const malformed = {
+    ...original,
+    scenes: [{ ...original.scenes.at(-1), summary: null }],
+    elements: [],
+  };
+  const corrected = structuredClone(original);
+  corrected.scenes.at(-1)!.summary = "The connection is secure.";
+  const answers = [plan, original, issue, malformed, corrected, review];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async ({ system, input }) => {
+    const answer = answers.shift();
+    if (answer === corrected) {
+      assert.doesNotMatch(system, /EDITORIAL PATCH/);
+      assert.match(input, /The terrace/);
+    }
+    return answer;
+  });
+  assert.equal(result.wire.scenes.at(-1)?.summary, "The connection is secure.");
+});

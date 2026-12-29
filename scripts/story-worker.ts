@@ -1,3 +1,4 @@
+import { retryDelay } from "../src/lib/draft/worker-retry";
 import { activeModel } from "../src/lib/engine/provider.server";
 import { MongoClient } from "mongodb";
 import { randomUUID } from "node:crypto";
@@ -16,6 +17,7 @@ const jobs = db.collection<{
   availableAt: Date;
   lease?: string;
   epoch?: number;
+  attempts?: number;
 }>("story_jobs");
 await jobs.createIndex({ id: 1 }, { unique: true });
 await jobs.createIndex({ state: 1, availableAt: 1 });
@@ -146,7 +148,33 @@ try {
     }, 15000);
     try {
       await new DraftBuilder(new DraftStore(db, lease)).execute(job.payload);
-      const version = await versions.findOne({ id: job.id }, { projection: { status: 1 } });
+      const version = await versions.findOne(
+        { id: job.id },
+        { projection: { status: 1, error: 1 } },
+      );
+      const delay =
+        version?.["status"] === "failed"
+          ? retryDelay(String(version["error"] ?? ""), job.attempts ?? 0)
+          : null;
+      if (delay !== null) {
+        const reopened = await versions.updateOne(
+          { id: job.id, status: "failed", lease },
+          {
+            $set: { status: "building", error: null, finishedAt: null },
+            $unset: { stage: "", stageStartedAt: "", lastOutputAt: "", outputCharacters: "" },
+          },
+        );
+        if (reopened.modifiedCount) {
+          await jobs.updateOne(
+            { id: job.id, lease },
+            {
+              $set: { state: "queued", availableAt: new Date(Date.now() + delay) },
+              $inc: { attempts: 1 },
+            },
+          );
+          continue;
+        }
+      }
       if (version?.["status"] === "building") {
         await jobs.updateOne(
           { id: job.id, lease },

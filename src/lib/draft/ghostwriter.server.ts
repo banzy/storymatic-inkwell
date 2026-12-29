@@ -5,6 +5,7 @@ import { z } from "zod/v4";
 import { generateStructuredResponse } from "../engine/provider.server";
 import {
   normalizeAwarenessReferences,
+  entries,
   workErrors,
   workGuide,
   workJSON,
@@ -108,6 +109,29 @@ function schemaFor(schema: z.ZodType) {
   });
 }
 
+/** Only use selective repairs when each finding names concrete existing IDs. */
+export function editorialTargets(work: Work, findings: string[]): string[] {
+  if (!findings.length) return [];
+  const available = entries(work)
+    .map((e) => e.id)
+    .filter((id) => id.length >= 3 && /[_0-9]/.test(id));
+  const ids = new Set<string>();
+  for (const finding of findings) {
+    if (/\b(add|insert|remove|delete|move|reorder|rename)\b/i.test(finding)) return [];
+    const words = new Set(finding.match(/[A-Za-z][A-Za-z0-9_-]*/g) ?? []);
+    const matches = new Set(available.filter((id) => words.has(id)));
+    for (const word of words) {
+      if (word.length < 3 || !/\d/.test(word)) continue;
+      const prefixes = available.filter((id) => id.startsWith(word + "_"));
+      if (prefixes.length === 1) matches.add(prefixes[0]!);
+      else if (prefixes.length > 1) return [];
+    }
+    if (!matches.size) return [];
+    matches.forEach((id) => ids.add(id));
+  }
+  return ids.size <= 16 ? [...ids] : [];
+}
+
 type Request = Parameters<typeof generateStructuredResponse>[0];
 export async function ghostwrite(
   system: string,
@@ -197,10 +221,18 @@ export async function ghostwrite(
   let structuralFailures = 0;
   let reviews = 0;
   let lastReviewed: { wire: Work; editorial: EditorialReport } | undefined;
+  let allowTargeted = true;
   for (let attempt = 0; attempt < 5; attempt++) {
     await progress(attempt ? "Revising the draft" : "Developing characters, plots and scenes");
+    const targeted =
+      !change && allowTargeted && lastReviewed ? editorialTargets(lastReviewed.wire, fixes) : [];
+    const selective = targeted.length
+      ? "\nEDITORIAL PATCH: Return only these existing entries: " +
+        JSON.stringify(targeted) +
+        ". Do not add, remove, reorder, rename or change other entries. Full context is provided for reasoning."
+      : "";
     const raw = await request({
-      system: common + "\n" + system + "\n" + workGuide + scope,
+      system: common + "\n" + system + "\n" + workGuide + scope + selective,
       input: attempt
         ? context +
           "\nCANDIDATE\n" +
@@ -216,12 +248,31 @@ export async function ghostwrite(
     });
     const parsed = workSchema.safeParse(normalizeAwarenessReferences(raw));
     if (!parsed.success) {
-      previous = JSON.stringify(raw);
-      fixes = parsed.error.issues.slice(0, 10).map((i) => i.path.join(".") + " " + i.message);
+      if (targeted.length && lastReviewed) {
+        allowTargeted = false;
+        previous = JSON.stringify(lastReviewed.wire);
+        fixes = lastReviewed.editorial.review.violations;
+      } else {
+        previous = JSON.stringify(raw);
+        fixes = parsed.error.issues.slice(0, 10).map((i) => i.path.join(".") + " " + i.message);
+      }
       if (++structuralFailures >= 3) break;
       continue;
     }
     let wire = parsed.data;
+    if (targeted.length && lastReviewed) {
+      try {
+        wire = mergeRevision(lastReviewed.wire, wire, targeted);
+        wire.notes = lastReviewed.wire.notes;
+        wire.openQuestions = lastReviewed.wire.openQuestions;
+      } catch {
+        allowTargeted = false;
+        previous = JSON.stringify(lastReviewed.wire);
+        fixes = lastReviewed.editorial.review.violations;
+        if (++structuralFailures >= 3) break;
+        continue;
+      }
+    }
     if (prior && change) {
       try {
         wire = mergeStructural(prior, wire, change);
@@ -249,6 +300,11 @@ export async function ghostwrite(
     );
     if (prior && change) fixes.push(...revisionErrors(prior, wire, change));
     if (fixes.length) {
+      if (targeted.length && lastReviewed) {
+        allowTargeted = false;
+        previous = JSON.stringify(lastReviewed.wire);
+        fixes = lastReviewed.editorial.review.violations;
+      }
       if (++structuralFailures >= 3) break;
       continue;
     }
