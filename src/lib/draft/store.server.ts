@@ -168,7 +168,7 @@ export class DraftStore {
   /** Version list without draft bodies, newest first. */
   async listVersions(projectId: string): Promise<Omit<DraftVersion, "draft">[]> {
     return this.versions
-      .find({ projectId }, { projection: { _id: 0, draft: 0 } })
+      .find({ projectId }, { projection: { _id: 0, draft: 0, queuedInput: 0 } })
       .sort({ version: -1 })
       .toArray();
   }
@@ -256,6 +256,14 @@ export class DraftStore {
     const saved = await records.findOne({ _id, projectId, expires: { $gt: new Date() } });
     if (saved) return saved.response;
     const response = await run();
+    if (
+      this.lease &&
+      !(await this.versions.findOne(
+        { projectId, status: "building", lease: this.lease },
+        { projection: { _id: 1 } },
+      ))
+    )
+      throw new DraftConflict("This worker no longer holds the build lease.");
     await records.createIndex({ expires: 1 }, { expireAfterSeconds: 0 });
     await records.replaceOne(
       { _id, projectId },
@@ -306,22 +314,24 @@ export class DraftStore {
   }
 
   async complete(id: string, draft: StoryDraft, saidCheck: { claimed: number; confirmed: number }) {
-    await this.versions.updateOne(
+    const result = await this.versions.updateOne(
       { id, status: "building", ...(this.lease ? { lease: this.lease } : {}) },
       {
         $set: { status: "complete", draft, saidCheck, finishedAt: new Date().toISOString() },
         $unset: { queuedInput: "" },
       },
     );
+    return result.modifiedCount === 1;
   }
 
   async fail(id: string, error: string) {
-    await this.versions.updateOne(
+    const result = await this.versions.updateOne(
       { id, status: "building", ...(this.lease ? { lease: this.lease } : {}) },
       {
         $set: { status: "failed", error, finishedAt: new Date().toISOString() },
         $unset: { queuedInput: "" },
       },
     );
+    return result.modifiedCount === 1;
   }
 }

@@ -15,6 +15,7 @@ const jobs = db.collection<{
   state: string;
   availableAt: Date;
   lease?: string;
+  epoch?: number;
 }>("story_jobs");
 await jobs.createIndex({ id: 1 }, { unique: true });
 await jobs.createIndex({ state: 1, availableAt: 1 });
@@ -52,8 +53,15 @@ try {
             saved?.status === "proposed" &&
             !(await store.settleChange(saved.id, "applied", snapshot.change.approved))
           ) {
-            await store.fail(String(orphan["id"]), "The approved change is no longer available.");
-            continue;
+            const settled = await store.getChange(snapshot.projectId, snapshot.change.id);
+            if (
+              settled?.status !== "applied" ||
+              JSON.stringify(settled.approved ?? []) !==
+                JSON.stringify(snapshot.change.approved ?? [])
+            ) {
+              await store.fail(String(orphan["id"]), "The approved change is no longer available.");
+              continue;
+            }
           }
           if (saved?.status === "discarded" || !saved) {
             await store.fail(String(orphan["id"]), "The approved change is no longer available.");
@@ -72,7 +80,10 @@ try {
     const lease = randomUUID();
     const job = await jobs.findOneAndUpdate(
       { state: { $in: ["queued", "running"] }, availableAt: { $lte: new Date() } },
-      { $set: { state: "running", lease, availableAt: new Date(Date.now() + 60000) } },
+      {
+        $set: { state: "running", lease, availableAt: new Date(Date.now() + 60000) },
+        $inc: { epoch: 1 },
+      },
       { sort: { availableAt: 1 }, returnDocument: "after" },
     );
     if (!job) {
@@ -89,8 +100,12 @@ try {
     }
     const versions = db.collection("story_drafts");
     const claimed = await versions.updateOne(
-      { id: job.id, status: "building" },
-      { $set: { lease } },
+      {
+        id: job.id,
+        status: "building",
+        $or: [{ leaseEpoch: { $exists: false } }, { leaseEpoch: { $lt: job.epoch ?? 0 } }],
+      },
+      { $set: { lease, leaseEpoch: job.epoch } },
     );
     if (!claimed.matchedCount) {
       await jobs.updateOne({ id: job.id, lease }, { $set: { state: "done" } });

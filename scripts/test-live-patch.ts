@@ -73,16 +73,22 @@ const change = {
     impacts: [
       { section: "World", label: "Old shed", action: "remove", why: "Replace the shed." },
       {
+        section: "Characters",
+        label: "Gardener",
+        action: "rework",
+        why: "Rename the character Rowan, keeping the same id.",
+      },
+      {
         section: "Scenes",
         label: "Chapter 1 · Old path",
         action: "rework",
-        why: "Reflect the new shed.",
+        why: "Reflect the new shed and rename Gardener to Rowan in all references.",
       },
       {
         section: "Scenes",
         label: "Chapter 1 · New door",
         action: "add",
-        why: "Add a scene inside the shed.",
+        why: "Add a scene inside the shed with Rowan as viewpoint and participant.",
       },
       {
         section: "World",
@@ -104,6 +110,10 @@ const raw = await generateStructuredResponse({
 });
 const patch = workSchema.parse(raw);
 const merged = mergeStructural(before, patch, change);
+if (merged.elements.find((e) => e.id === "gardener")?.title !== "Rowan")
+  throw Error("Rename was not applied");
+if (merged.scenes.some((s) => s.pov === "Gardener" || s.people.includes("Gardener")))
+  throw Error("Old name remains in scene references");
 if (JSON.stringify(merged.elements[0]) !== JSON.stringify(before.elements[0]))
   throw Error("Unchanged entry modified");
 await mkdir(".patch-test.local", { recursive: true });
