@@ -11,3 +11,5 @@ Approved structural revisions request only edited and new entries. Removed entri
 Run `npm test` with `STORYMATIC_TEST_MONGODB_URI` set to an isolated database server for integration tests. Never point tests at a production deployment. HappyVille remains evaluation material, and its suggested scenes are not author-approved canon.
 
 This implementation provides explicit speaker attribution, bounded structural patching and persisted worker execution. Phase One still needs deployment-level crash/restart testing and live Sonnet validation of the new patch protocol. The automated tests do not establish production reliability or literary quality.
+
+A local process-level test kills a worker during a synthetic HTTP request, expires its lease and confirms another process claims the job and records the synthetic provider failure. A live Sonnet 5.6 synthetic test successfully added one world entry without modifying an existing entry. These checks do not cover every crash window, production supervision, or complex structural changes.
