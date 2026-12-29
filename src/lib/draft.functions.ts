@@ -19,12 +19,21 @@ export const getStoryDraftOverview = createServerFn({ method: "GET" })
   .inputValidator((input: unknown) => project.parse(input))
   .handler(async ({ data }) => {
     const { store } = await services();
-    const [projectInfo, talk, versions] = await Promise.all([
+    const [projectInfo, talk, versions, workers] = await Promise.all([
       store.project(data.projectId),
       store.authorSources(data.projectId),
       store.listVersions(data.projectId),
+      store.database
+        .collection("story_workers")
+        .find({ expires: { $gt: new Date() } }, { projection: { _id: 0, model: 1 } })
+        .toArray(),
     ]);
-    return { project: projectInfo, talk, versions };
+    return {
+      project: projectInfo,
+      talk,
+      versions,
+      workers: workers.map((w) => String(w["model"])),
+    };
   });
 
 export const getStoryDraftVersion = createServerFn({ method: "GET" })

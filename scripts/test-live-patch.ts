@@ -39,6 +39,23 @@ const before: Work = {
       turn: "The gardener finds footprints.",
       awareness: [],
     },
+    {
+      id: "scene_gate",
+      unit: "Chapter 1",
+      title: "Gate",
+      summary: "The gardener checks the gate.",
+      pov: "Gardener",
+      people: ["Gardener"],
+      threads: [],
+      knowledge: "The key is still hidden.",
+      origin: "invented",
+      quote: "",
+      links: [],
+      when: "Morning",
+      chronology: 2,
+      turn: "The gate is locked.",
+      awareness: [],
+    },
   ],
   elements: [
     {
@@ -86,7 +103,21 @@ const change = {
       },
       {
         section: "Scenes",
+        label: "Chapter 1 · Gate",
+        action: "rework",
+        why: "Update Gardener to Rowan.",
+      },
+      {
+        section: "Scenes",
+        label: "Chapter 1 · Gate",
+        action: "move",
+        why: "Move gate first.",
+        placeAfter: "^",
+      },
+      {
+        section: "Scenes",
         label: "Chapter 1 · New door",
+        placeAfter: "scene_old",
         action: "add",
         why: "Add a scene inside the shed with Rowan as viewpoint and participant.",
       },
@@ -99,6 +130,14 @@ const change = {
     ],
   },
 } as ChangeProposal;
+if (process.argv.includes("--archive")) {
+  before.title = "The Observatory Archive";
+  before.logline = "An archivist follows a missing star chart.";
+  before.elements.find((e) => e.id === "garden")!.text =
+    "A remote observatory archive holding faded sky maps.";
+  before.scenes[0]!.summary = "The archivist examines a damaged star chart.";
+  before.scenes[1]!.summary = "The archivist checks the observatory dome.";
+}
 const raw = await generateStructuredResponse({
   system:
     "You are testing Storymatic structural patches. Return only approved updates and new entries, omitting removed and untouched entries. Keep old ids for updates, assign new ids for additions. Keep other top-level values. All unused fields are empty strings or arrays.",
@@ -112,13 +151,21 @@ const patch = workSchema.parse(raw);
 const merged = mergeStructural(before, patch, change);
 if (merged.elements.find((e) => e.id === "gardener")?.title !== "Rowan")
   throw Error("Rename was not applied");
+if (merged.scenes[0]?.id !== "scene_gate") throw Error("Scene move was not applied");
+if (
+  merged.scenes.findIndex((s) => s.title === "New door") !==
+  merged.scenes.findIndex((s) => s.id === "scene_old") + 1
+)
+  throw Error("Scene insertion was not applied");
 if (merged.scenes.some((s) => s.pov === "Gardener" || s.people.includes("Gardener")))
   throw Error("Old name remains in scene references");
 if (JSON.stringify(merged.elements[0]) !== JSON.stringify(before.elements[0]))
   throw Error("Unchanged entry modified");
 await mkdir(".patch-test.local", { recursive: true });
 await writeFile(
-  ".patch-test.local/result.json",
+  process.argv.includes("--archive")
+    ? ".patch-test.local/archive-result.json"
+    : ".patch-test.local/result.json",
   JSON.stringify({ model: activeModel(), patch, passed: true }, null, 2),
   { mode: 0o600 },
 );

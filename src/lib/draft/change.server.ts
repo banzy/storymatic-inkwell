@@ -8,6 +8,7 @@ export const IMPACT_PROMPT = `You are Storymatic. The author has a complete draf
 something fundamental (a motive, an identity, the ending, a relationship, the structure). The change is the
 author's decision and is final; never argue with it or soften it.
 
+For each impact include placeAfter. For adding or moving a scene or structure unit, use the stable id of the entry it follows, ^ for the beginning, or empty string for end. For all other impacts use empty string. Mark pure reorder as move. A moved scene retains its unit; to change unit include a rework and list dependent updates.
 Trace dependencies via links, participants, plot threads, awareness and reveal ids. Include every reference affected by a rename. List the consequences so the author can approve them before anything is rebuilt:
 - impacts: only elements that must be reworked, removed or added because of the change. Do NOT list elements
   that still hold. Keep the list as short as honesty allows; do not rewrite things that merely could be better.

@@ -43,6 +43,7 @@ export function structuralScope(before: Work, change: ChangeProposal) {
     change.kind === "learned"
       ? (change.approved ?? []).map((i) => change.impact.impacts[i]!).filter(Boolean)
       : change.impact.impacts;
+  const moves: { id: string; after: string; section: string }[] = [];
   const update: string[] = [],
     remove: string[] = [],
     add: typeof impacts = [];
@@ -60,9 +61,13 @@ export function structuralScope(before: Work, change: ChangeProposal) {
       );
     });
     if (matches.length !== 1) throw Error("The approved target is ambiguous: " + i.label);
-    (i.action === "remove" ? remove : update).push(matches[0]!.id);
+    if (i.action === "move") {
+      if (!["Scenes", "Structure"].includes(i.section))
+        throw Error("Only scenes and units can be moved");
+      moves.push({ id: matches[0]!.id, after: i.placeAfter ?? "", section: i.section });
+    } else (i.action === "remove" ? remove : update).push(matches[0]!.id);
   }
-  return { update, remove, add };
+  return { update, remove, add, moves };
 }
 
 export function mergeStructural(before: Work, patch: Work, change: ChangeProposal) {
@@ -85,9 +90,55 @@ export function mergeStructural(before: Work, patch: Work, change: ChangeProposa
     elements: merge(before.elements, patch.elements),
     scenes: merge(before.scenes, patch.scenes),
   };
-  // New scenes enter at the end of their unit. Reordering existing scenes requires a separate structural decision.
+  const position = (list: { id: string }[], id: string, after: string) => {
+    const index = list.findIndex((e) => e.id === id);
+    if (index < 0) throw Error("Missing moved entry " + id);
+    const [item] = list.splice(index, 1);
+    if (after === id) throw Error("Cannot place an item after itself");
+    const anchor =
+      after === "^" ? -1 : after === "" ? list.length - 1 : list.findIndex((e) => e.id === after);
+    if (after !== "^" && after !== "" && anchor < 0)
+      throw Error("Unknown placement anchor " + after);
+    list.splice(anchor + 1, 0, item!);
+  };
+  const unitAnchor = (after: string) => {
+    if (after && after !== "^" && !merged.elements.some((e) => e.kind === "unit" && e.id === after))
+      throw Error("Unknown unit placement anchor " + after);
+  };
+  for (const impact of scope.add) {
+    const added = supplied.find(
+      (e) =>
+        !oldIds.has(e.id) &&
+        address(e).section === impact.section &&
+        address(e).label === impact.label,
+    );
+    if (!added) throw Error("Missing approved addition " + impact.label);
+    if (impact.section === "Structure")
+      position(merged.elements, added.id, impact.placeAfter ?? "");
+  }
+  for (const move of scope.moves.filter((m) => m.section === "Structure")) {
+    unitAnchor(move.after);
+    position(merged.elements, move.id, move.after);
+  }
   const units = merged.elements.filter((e) => e.kind === "unit").map((e) => e.title);
   merged.scenes.sort((a, b) => units.indexOf(a.unit) - units.indexOf(b.unit));
+  for (const impact of scope.add.filter((i) => i.section === "Scenes")) {
+    const added = merged.scenes.find(
+      (e) => !oldIds.has(e.id) && address(e).label === impact.label,
+    )!;
+    if (!added) throw Error("Missing approved scene " + impact.label);
+    const peers = merged.scenes.filter((e) => e.unit === added.unit);
+    position(peers, added.id, impact.placeAfter ?? "");
+    let n = 0;
+    merged.scenes = merged.scenes.map((e) => (e.unit === added.unit ? peers[n++]! : e));
+  }
+  for (const move of scope.moves.filter((m) => m.section === "Scenes")) {
+    const scene = merged.scenes.find((e) => e.id === move.id)!;
+    const peers = merged.scenes.filter((e) => e.unit === scene.unit);
+    position(peers, move.id, move.after);
+    let n = 0;
+    merged.scenes = merged.scenes.map((e) => (e.unit === scene.unit ? peers[n++]! : e));
+  }
   const errors = revisionErrors(before, merged, change);
   if (errors.length) throw Error(errors.join("; "));
   for (const i of scope.add)

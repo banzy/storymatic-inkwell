@@ -622,7 +622,7 @@ test("structural merge applies only approved additions and removals", () => {
         { ...before, elements: [{ ...addition, title: "Unapproved" }], scenes: [] },
         change,
       ),
-    /Unapproved/,
+    /Unapproved|Missing approved/,
   );
 });
 
@@ -660,3 +660,54 @@ test(
     }
   },
 );
+
+test("approved insertions and moves preserve unedited scene contents", () => {
+  const before = happyVille();
+  const copy = structuredClone(before);
+  const added = { ...copy.scenes[0]!, id: "new_scene", title: "New passage" };
+  const change = {
+    impact: {
+      impacts: [
+        {
+          section: "Scenes",
+          label: "Spain · New passage",
+          action: "add",
+          why: "Insert",
+          placeAfter: "archive",
+        },
+        {
+          section: "Scenes",
+          label: "Spain · The terrace",
+          action: "move",
+          why: "Reorder",
+          placeAfter: "^",
+        },
+      ],
+    },
+  } as Parameters<typeof mergeStructural>[2];
+  const merged = mergeStructural(before, { ...copy, elements: [], scenes: [added] }, change);
+  assert.equal(merged.scenes[0]?.id, "dinner");
+  assert.equal(
+    merged.scenes.findIndex((s) => s.id === "new_scene"),
+    merged.scenes.findIndex((s) => s.id === "archive") + 1,
+  );
+  assert.deepEqual(
+    merged.scenes.find((s) => s.id === "dinner"),
+    before.scenes.find((s) => s.id === "dinner"),
+  );
+  assert.throws(
+    () =>
+      mergeStructural(
+        before,
+        { ...copy, elements: [], scenes: [added] },
+        {
+          ...change,
+          impact: {
+            ...change.impact,
+            impacts: [{ ...change.impact.impacts[0]!, placeAfter: "missing" }],
+          },
+        },
+      ),
+    /anchor/,
+  );
+});

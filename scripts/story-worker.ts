@@ -19,6 +19,19 @@ const jobs = db.collection<{
 }>("story_jobs");
 await jobs.createIndex({ id: 1 }, { unique: true });
 await jobs.createIndex({ state: 1, availableAt: 1 });
+const workerId = randomUUID();
+const presence = db.collection("story_workers");
+await presence.createIndex({ expires: 1 }, { expireAfterSeconds: 0 });
+const heartbeat = async () =>
+  presence.updateOne(
+    { id: workerId },
+    { $set: { model: activeModel(), expires: new Date(Date.now() + 45000) } },
+    { upsert: true },
+  );
+await heartbeat();
+const presenceTimer = setInterval(() => {
+  void heartbeat().catch(() => undefined);
+}, 15000);
 let stop = false;
 process.on("SIGTERM", () => {
   stop = true;
@@ -128,5 +141,7 @@ try {
     if (process.argv.includes("--once")) break;
   }
 } finally {
+  clearInterval(presenceTimer);
+  await presence.deleteOne({ id: workerId }).catch(() => undefined);
   await client.close();
 }

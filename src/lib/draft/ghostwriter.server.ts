@@ -177,7 +177,7 @@ export async function ghostwrite(
     JSON.stringify(evidence);
   const structural = prior && change ? structuralScope(prior, change) : null;
   const scope = structural
-    ? "\nTARGETED REVISION. Return only approved updates and new entries, omitting removed and untouched entries. Keep old ids. New units append to the end and new scenes append within their unit. Scope: " +
+    ? "\nTARGETED REVISION. Return only approved updates and new entries, omitting removed and untouched entries. Keep old ids. Ordering is applied separately by the server from the approved placements. Scope: " +
       JSON.stringify(structural)
     : prior && ids.length
       ? "\nTARGETED REVISION. Return ONLY these ids in elements and scenes, including during repairs: " +

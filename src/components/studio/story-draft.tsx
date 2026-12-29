@@ -81,6 +81,7 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
   const latestComplete = overview.data?.versions.find((version) => version.status === "complete");
   const now = useNow(latest?.status === "building");
   const building = isBuilding(latest, now);
+  const workerMissing = building && !overview.data?.workers?.includes(latest?.model ?? "");
   const chosenFormat = format ?? latest?.format ?? "novel";
   const talk = overview.data?.talk ?? [];
   const totalWords = talk.reduce((sum, entry) => sum + wordCount(entry.text), 0);
@@ -122,6 +123,12 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
         </p>
       </div>
 
+      {workerMissing && (
+        <p role="status" className="rounded border border-amber-500 p-3 text-sm">
+          No active worker is reporting the model for this build. Start the StoryMatic worker with
+          the same model configuration.
+        </p>
+      )}
       <form
         className="space-y-4"
         onSubmit={(event) => {
@@ -625,6 +632,17 @@ function ProposalPanel({
                       </span>
                       <span className="text-muted-foreground">{item.section}: </span>
                       {item.label}
+                      {item.placeAfter !== undefined &&
+                        (item.action === "move" || item.action === "add") && (
+                          <span className="block text-xs">
+                            Placement:{" "}
+                            {item.placeAfter === "^"
+                              ? "beginning"
+                              : item.placeAfter
+                                ? `after ${item.placeAfter}`
+                                : "end"}
+                          </span>
+                        )}
                       <span className="block pl-1 text-xs text-muted-foreground">{item.why}</span>
                     </>
                   );
