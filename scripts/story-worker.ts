@@ -134,7 +134,15 @@ try {
     }, 15000);
     try {
       await new DraftBuilder(new DraftStore(db, lease)).execute(job.payload);
-      await jobs.updateOne({ id: job.id, lease }, { $set: { state: "done" } });
+      const version = await versions.findOne({ id: job.id }, { projection: { status: 1 } });
+      if (version?.["status"] === "building") {
+        await jobs.updateOne(
+          { id: job.id, lease },
+          { $set: { state: "queued", availableAt: new Date(Date.now() + 5000) } },
+        );
+      } else {
+        await jobs.updateOne({ id: job.id, lease }, { $set: { state: "done" } });
+      }
     } finally {
       clearInterval(timer);
     }
