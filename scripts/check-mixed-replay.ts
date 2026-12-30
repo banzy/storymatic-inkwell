@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { ghostwrite, editorialBatch } from "../src/lib/draft/ghostwriter.server";
 import { DRAFT_PROMPT, buildDraftInput } from "../src/lib/draft/build.server";
 import { entries } from "../src/lib/draft/work";
+const dir = process.argv[2] ?? ".mixed-verified.local";
 const version = JSON.parse(await readFile(".haiku-scifi.local/version.json", "utf8"));
 const source = await readFile(".haiku-scifi.local/input.txt", "utf8");
 const before = version.draft.work,
@@ -41,7 +42,7 @@ const result = await ghostwrite(
       deferredRetained = deferred.every((finding: string) => options.input.includes(finding));
       if (!deferredRetained) throw Error("Deferred finding lost");
     }
-    return JSON.parse(await readFile(".mixed-verified.local/response-" + call + ".json", "utf8"));
+    return JSON.parse(await readFile(dir + "/response-" + call + ".json", "utf8"));
   },
 );
 const audit = {
@@ -53,7 +54,7 @@ const audit = {
   finalFindings: result.editorial.review.violations.length,
   scenes: result.wire.scenes.length,
 };
-await writeFile(".mixed-verified.local/audit.json", JSON.stringify(audit, null, 2), {
+await writeFile(dir + "/audit.json", JSON.stringify(audit, null, 2), {
   mode: 0o600,
 });
 console.log(JSON.stringify(audit));

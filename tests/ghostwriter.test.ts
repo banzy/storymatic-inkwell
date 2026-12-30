@@ -768,7 +768,7 @@ test("editorial repairs target named entries and retain unrelated story content"
         summary: "Adam connects the stereo securely.",
       },
     ],
-    elements: [],
+    elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const answers = [plan, original, issue, updated, review];
   const result = await ghostwrite(DRAFT_PROMPT, words, [words], async ({ system }) => {
@@ -819,7 +819,7 @@ test("invalid editorial patch falls back to the full reviewed candidate", async 
   const malformed = {
     ...original,
     scenes: [{ ...original.scenes.at(-1), summary: null }],
-    elements: [],
+    elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const corrected = structuredClone(original);
   corrected.scenes.at(-1)!.summary = "The connection is secure.";
@@ -853,7 +853,7 @@ test("safe editorial findings can be patched without discarding unrelated findin
         summary: "The connection is secure.",
       },
     ],
-    elements: [],
+    elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const afterReview = { ...review, violations: [] };
   const complete = structuredClone(original);
@@ -889,7 +889,7 @@ test("editorial patch fills only immutable metadata from the reviewed candidate"
         summary: "The connection is secure.",
       },
     ],
-    elements: [],
+    elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const answers = [plan, original, issue, patch, review];
   const result = await ghostwrite(DRAFT_PROMPT, words, [words], async () => answers.shift());
@@ -910,7 +910,7 @@ test("editorial patches cannot silently rename or move a targeted scene", async 
     scenes: [
       { ...original.scenes.find((s) => s.id === "stereo_1")!, title: "Unapproved new title" },
     ],
-    elements: [],
+    elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const answers = [plan, original, issue, patch, original, review];
   const result = await ghostwrite(DRAFT_PROMPT, words, [words], async ({ system }) => {
@@ -919,4 +919,38 @@ test("editorial patches cannot silently rename or move a targeted scene", async 
     return answer;
   });
   assert.equal(result.wire.scenes.find((s) => s.id === "stereo_1")?.title, "Stereo");
+});
+
+test("editorial scene repairs include the containing unit and leave other units untouched", async () => {
+  const original = happyVille();
+  const scene = original.scenes.at(-1)!;
+  scene.id = "scene_99";
+  const chapter = original.elements.find((e) => e.kind === "unit" && e.title === scene.unit)!;
+  const issue = { ...review, violations: ["scene_99: change the scene outcome."] };
+  const patch = {
+    ...original,
+    scenes: [{ ...scene, summary: "Adam preserves the record." }],
+    elements: [{ ...chapter, text: "Adam preserves the record in Spain." }],
+  };
+  const responses = [plan, original, issue, patch, review];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async ({ system }) => {
+    const answer = responses.shift();
+    if (answer === patch) {
+      assert.match(system, /containing chapter/);
+      assert.match(system, new RegExp(chapter.id));
+    }
+    return answer;
+  });
+  assert.equal(
+    result.wire.elements.find((e) => e.id === chapter.id)?.text,
+    "Adam preserves the record in Spain.",
+  );
+  assert.deepEqual(
+    result.wire.elements.filter((e) => e.id !== chapter.id),
+    original.elements.filter((e) => e.id !== chapter.id),
+  );
+  assert.deepEqual(
+    result.wire.scenes.filter((e) => e.id !== scene.id),
+    original.scenes.filter((e) => e.id !== scene.id),
+  );
 });

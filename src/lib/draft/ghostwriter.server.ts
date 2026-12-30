@@ -91,7 +91,7 @@ without requesting clarification. On revision respect the approved scope.`;
 const reviewPrompt = `${common}
 Act as an independent story editor. Compare the candidate with the author sources and approved changes.
 Trace every important reveal in presentation order against actual chronology, character knowledge,
-false beliefs and audience access. Check ages, travel, motives, setups and payoffs, abandoned threads,
+false beliefs and audience access. Compare each unit summary with every scene it contains: identify direct contradictions in actions, outcomes, chronology and knowledge, naming both IDs. A summary may omit details without being inconsistent. Check ages, travel, motives, setups and payoffs, abandoned threads,
 false author attribution, unintended changes to earlier material and every boundary including secret
 descriptions, notes, alternatives and questions. A deliberately open mystery is complete.
 Be concise. List only concrete contradictions, omissions or leaks as violations with precise locations and fixes. Avoid repeating the story.
@@ -139,7 +139,22 @@ export function editorialBatch(work: Work, findings: string[]) {
   const ids = new Set<string>();
   for (const finding of findings) {
     const targets = editorialTargets(work, [finding]);
-    if (!targets.length || new Set([...ids, ...targets]).size > 16) continue;
+    if (!targets.length) continue;
+    // A scene and its containing unit form one editorial consistency boundary.
+    let missingParent = false;
+    for (const id of [...targets]) {
+      const scene = work.scenes.find((item) => item.id === id);
+      if (!scene) continue;
+      const parents = work.elements.filter(
+        (item) => item.kind === "unit" && item.title === scene.unit,
+      );
+      if (parents.length !== 1) {
+        missingParent = true;
+        break;
+      }
+      if (!targets.includes(parents[0]!.id)) targets.push(parents[0]!.id);
+    }
+    if (missingParent || new Set([...ids, ...targets]).size > 16) continue;
     selected.push(finding);
     targets.forEach((id) => ids.add(id));
   }
@@ -264,7 +279,7 @@ export async function ghostwrite(
     const selective = targeted.length
       ? "\nEDITORIAL PATCH: Return only these existing entries: " +
         JSON.stringify(targeted) +
-        ". Do not add, remove, reorder, rename or change other entries. Full context is provided for reasoning."
+        ". Each selected scene's containing chapter is included: reconcile its summary with the revised scene, and preserve it if already consistent. Do not add, remove, reorder, rename or change other entries. Full context is provided for reasoning."
       : "";
     const raw = await request({
       system: common + "\n" + system + "\n" + workGuide + scope + selective,

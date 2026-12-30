@@ -5,7 +5,10 @@ import { DRAFT_PROMPT, buildDraftInput } from "../src/lib/draft/build.server";
 import { generateStructuredResponse, activeModel } from "../src/lib/engine/provider.server";
 import { entries } from "../src/lib/draft/work";
 const reusePatch = process.argv.includes("--reuse-patch");
-const dir = reusePatch ? ".mixed-verified.local" : ".mixed-eval.local";
+const resumeThrough = Number(process.env["STORYMATIC_RESUME_THROUGH"] ?? "0");
+const dir =
+  process.env["STORYMATIC_MIXED_DIR"] ??
+  (reusePatch ? ".mixed-verified.local" : ".mixed-eval.local");
 await mkdir(dir, { recursive: true, mode: 0o700 });
 const version = JSON.parse(await readFile(".haiku-scifi.local/version.json", "utf8"));
 const source = await readFile(".haiku-scifi.local/input.txt", "utf8");
@@ -21,7 +24,7 @@ const input = buildDraftInput(
   null,
 );
 let count = 0;
-const trace: Array<{ stage: string; mode: string; ms: number }> = [];
+const trace: Array<{ stage: string; mode: string; ms: number; source: string }> = [];
 const result = await ghostwrite(DRAFT_PROMPT, input, [source], async (options) => {
   count++;
   if (count === 1) return plan;
@@ -33,12 +36,21 @@ const result = await ghostwrite(DRAFT_PROMPT, input, [source], async (options) =
     : options.schemaName === "storymatic_review"
       ? "review"
       : "full-correction";
-  console.log("Running", mode, "with", activeModel());
-  const value =
-    reusePatch && count === 4
-      ? JSON.parse(await readFile(".mixed-eval.local/response-4.json", "utf8"))
-      : await generateStructuredResponse(options);
-  trace.push({ stage: options.schemaName, mode, ms: Date.now() - start });
+  const cached = (reusePatch && count === 4) || (count >= 4 && count <= resumeThrough);
+  console.log(
+    cached ? "Replaying saved Haiku response for" : "Running",
+    mode,
+    cached ? "" : `with ${activeModel()}`,
+  );
+  const value = cached
+    ? JSON.parse(await readFile(".mixed-eval.local/response-" + count + ".json", "utf8"))
+    : await generateStructuredResponse(options);
+  trace.push({
+    stage: options.schemaName,
+    mode,
+    ms: Date.now() - start,
+    source: cached ? "saved Haiku response" : activeModel(),
+  });
   await writeFile(dir + "/response-" + count + ".json", JSON.stringify(value, null, 2), {
     mode: 0o600,
   });
@@ -50,9 +62,11 @@ await writeFile(
   JSON.stringify(
     {
       model: activeModel(),
-      firstStages: reusePatch
-        ? "saved Haiku plan, draft, review and live patch"
-        : "saved Haiku plan, draft and review",
+      firstStages: resumeThrough
+        ? `saved Haiku plan, draft, review and responses through ${resumeThrough}`
+        : reusePatch
+          ? "saved Haiku plan, draft, review and live patch"
+          : "saved Haiku plan, draft and review",
       initialFindings: review.violations.length,
       selectedFindings: batch.findings,
       selectedIds: batch.ids,

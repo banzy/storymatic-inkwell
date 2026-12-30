@@ -11,3 +11,11 @@ The initial fallback run and corrected-path run are distinct stochastic trials. 
 The private `.mixed-eval.local` and `.mixed-verified.local` folders contain responses and reports. `scripts/test-live-mixed.ts` reproduces the workflow using the saved synthetic input, with `--reuse-patch` to replay the first Haiku patch. `scripts/check-mixed-replay.ts` checks that the saved corrected-path responses preserve untouched entries and pass deferred findings into the next correction without further API calls.
 
 Phase One still requires broader live tests, reliable editorial resolution across dependent entries, production deployment and sustained worker supervision. Existing versions and the source-attribution rules have their own limitations described in `MULTIGENRE_GHOSTWRITER_EVALUATION.md`.
+
+## Scene-and-chapter repair
+
+A later targeted-repair run used the same saved synthetic book and findings. Storymatic included the identified scene and its containing unit in the patch. Haiku 5.5 returned both entries, and their revised descriptions agreed on the archive and public wall copy. The first subsequent model review did not repeat the original chapter-versus-scene contradiction, although it raised other issues. This is a model observation, not an independent proof of consistency.
+
+Haiku generated the patch, the first full-book review and a broader correction. Its next review exceeded the output limit. The saved Haiku responses were replayed and the final full-book review ran with Sonnet 5.6. A local replay verified that the patch left all entries outside the selected scene and unit unchanged, and that all ten deferred findings reached the broader correction. The final Sonnet review listed 15 findings. It did not repeat the original contradiction but did flag other concerns involving the final chapter. The result remains a working draft and needs editorial judgment.
+
+The initial plan, draft and review were saved responses, so this is a live continuation through the mixed-findings workflow, not a fully fresh end-to-end generation. Haiku and Sonnet participated in different stages. Costs were not measured. The earlier Haiku fallback run is preserved in `.mixed-fallback.local`; the chapter-and-scene responses are in `.mixed-eval.local` and their Sonnet continuation in `.mixed-chapter-sonnet.local`.
