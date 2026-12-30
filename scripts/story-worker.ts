@@ -135,6 +135,40 @@ try {
       { $set: { lease, leaseEpoch: job.epoch } },
     );
     if (!claimed.matchedCount) {
+      // A worker may have died after recording a transient failure but before enqueueing its retry.
+      const failed = await versions.findOne(
+        { id: job.id, status: "failed" },
+        { projection: { error: 1, lease: 1, leaseEpoch: 1 } },
+      );
+      const delay = failed ? retryDelay(String(failed["error"] ?? ""), job.attempts ?? 0) : null;
+      if (
+        delay !== null &&
+        (typeof failed?.["leaseEpoch"] !== "number" || failed["leaseEpoch"] < (job.epoch ?? 0))
+      ) {
+        const reopened = await versions.updateOne(
+          { id: job.id, status: "failed", lease: failed?.["lease"] },
+          {
+            $set: {
+              status: "building",
+              error: null,
+              finishedAt: null,
+              lease,
+              leaseEpoch: job.epoch,
+            },
+            $unset: { stage: "", stageStartedAt: "", lastOutputAt: "", outputCharacters: "" },
+          },
+        );
+        if (reopened.modifiedCount) {
+          await jobs.updateOne(
+            { id: job.id, lease },
+            {
+              $set: { state: "queued", availableAt: new Date(Date.now() + delay) },
+              $inc: { attempts: 1 },
+            },
+          );
+          continue;
+        }
+      }
       await jobs.updateOne({ id: job.id, lease }, { $set: { state: "done" } });
       continue;
     }

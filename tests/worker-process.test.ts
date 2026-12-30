@@ -171,3 +171,89 @@ test(
     }
   },
 );
+
+test(
+  "worker recovers a transient failure recorded just before its predecessor died",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"], timeout: 45000 },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    await client.connect();
+    const name = "storymatic_retry_gap_" + randomUUID().replaceAll("-", ""),
+      db = client.db(name),
+      projectId = randomUUID();
+    const server = createServer((_req, res) => {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "synthetic invalid request" },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as { port: number }).port;
+    let worker: ChildProcess | undefined;
+    try {
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "Gap", owner_id: "local", deleted_at: null });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), "A baker discovers a key.");
+      const queued = await new DraftBuilder(store).start(projectId, "novel");
+      await db.collection("story_jobs").updateOne(
+        { id: queued.id },
+        {
+          $set: {
+            "payload.version.model": "claude-sonnet-5-6",
+            state: "running",
+            lease: "dead",
+            epoch: 1,
+            availableAt: new Date(0),
+          },
+        },
+      );
+      await db.collection("story_drafts").updateOne(
+        { id: queued.id },
+        {
+          $set: {
+            status: "failed",
+            error: "Storymatic couldn't reach its writing assistance. Your writing is saved.",
+            lease: "dead",
+            leaseEpoch: 1,
+          },
+        },
+      );
+      worker = spawn(process.execPath, ["--import", "tsx", "scripts/story-worker.ts"], {
+        cwd: process.cwd(),
+        env: {
+          PATH: process.env["PATH"],
+          MONGODB_URI: process.env["STORYMATIC_TEST_MONGODB_URI"],
+          MONGODB_DB: name,
+          ANTHROPIC_API_KEY: "synthetic-test-key",
+          ANTHROPIC_MODEL: "claude-sonnet-5-6",
+          ANTHROPIC_BASE_URL: "http://127.0.0.1:" + port,
+        },
+        stdio: "ignore",
+      });
+      await waitFor(
+        async () =>
+          (await db.collection("story_jobs").findOne({ id: queued.id }))?.["state"] === "done",
+        30000,
+      );
+      const job = await db.collection("story_jobs").findOne({ id: queued.id });
+      assert.equal(job?.["attempts"], 1);
+      const result = await store.getVersion(projectId, queued.version);
+      assert.equal(result?.status, "failed");
+      assert.match(result?.error ?? "", /request configuration/);
+    } finally {
+      if (worker?.exitCode === null) {
+        worker.kill("SIGKILL");
+        await new Promise<void>((r) => worker!.once("exit", () => r()));
+      }
+      server.closeAllConnections();
+      server.close();
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
