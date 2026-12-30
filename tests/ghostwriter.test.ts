@@ -834,3 +834,40 @@ test("invalid editorial patch falls back to the full reviewed candidate", async 
   });
   assert.equal(result.wire.scenes.at(-1)?.summary, "The connection is secure.");
 });
+
+test("safe editorial findings can be patched without discarding unrelated findings", async () => {
+  const original = happyVille();
+  original.scenes.find((s) => s.id === "stereo")!.id = "stereo_1";
+  const issue = {
+    ...review,
+    violations: [
+      "stereo_1: the connection does not work.",
+      "The ending needs an additional scene.",
+    ],
+  };
+  const patch = {
+    ...original,
+    scenes: [
+      {
+        ...original.scenes.find((s) => s.id === "stereo_1")!,
+        summary: "The connection is secure.",
+      },
+    ],
+    elements: [],
+  };
+  const afterReview = { ...review, violations: [] };
+  const complete = structuredClone(original);
+  complete.scenes.at(-1)!.summary = "The connection is secure.";
+  const answers = [plan, original, issue, patch, afterReview, complete, review];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async ({ system, input }) => {
+    const answer = answers.shift();
+    if (answer === patch) {
+      assert.match(system, /EDITORIAL PATCH/);
+      assert.doesNotMatch(input, /The ending needs an additional scene/);
+    }
+    if (answer === complete) assert.match(input, /The ending needs an additional scene/);
+    return answer;
+  });
+  assert.equal(result.editorial.review.violations.length, 0);
+  assert.equal(answers.length, 0);
+});

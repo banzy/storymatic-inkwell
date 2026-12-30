@@ -132,6 +132,19 @@ export function editorialTargets(work: Work, findings: string[]): string[] {
   return ids.size <= 16 ? [...ids] : [];
 }
 
+/** Select only independently identifiable findings. Unselected findings are retained for the next full review. */
+export function editorialBatch(work: Work, findings: string[]) {
+  const selected: string[] = [];
+  const ids = new Set<string>();
+  for (const finding of findings) {
+    const targets = editorialTargets(work, [finding]);
+    if (!targets.length || new Set([...ids, ...targets]).size > 16) continue;
+    selected.push(finding);
+    targets.forEach((id) => ids.add(id));
+  }
+  return { findings: selected, ids: [...ids] };
+}
+
 type Request = Parameters<typeof generateStructuredResponse>[0];
 export async function ghostwrite(
   system: string,
@@ -222,10 +235,18 @@ export async function ghostwrite(
   let reviews = 0;
   let lastReviewed: { wire: Work; editorial: EditorialReport } | undefined;
   let allowTargeted = true;
+  let targetedUsed = false;
   for (let attempt = 0; attempt < 5; attempt++) {
     await progress(attempt ? "Revising the draft" : "Developing characters, plots and scenes");
-    const targeted =
-      !change && allowTargeted && lastReviewed ? editorialTargets(lastReviewed.wire, fixes) : [];
+    const batch =
+      !change && allowTargeted && !targetedUsed && lastReviewed
+        ? editorialBatch(lastReviewed.wire, fixes)
+        : { ids: [], findings: [] };
+    const targeted = batch.ids;
+    const deferred = targeted.length
+      ? fixes.filter((finding) => !batch.findings.includes(finding))
+      : [];
+    if (targeted.length) targetedUsed = true;
     const selective = targeted.length
       ? "\nEDITORIAL PATCH: Return only these existing entries: " +
         JSON.stringify(targeted) +
@@ -238,7 +259,7 @@ export async function ghostwrite(
           "\nCANDIDATE\n" +
           previous +
           "\nRepair only these problems and their consequences. Respect the approved scope.\n" +
-          JSON.stringify(fixes)
+          JSON.stringify(targeted.length ? batch.findings : fixes)
         : context,
       schemaName: "storymatic_story_draft",
       schema: workJSON,
@@ -315,6 +336,7 @@ export async function ghostwrite(
       context + "\nCANDIDATE\n" + previous,
       reviewSchema,
     );
+    if (deferred.length) review.violations = [...new Set([...review.violations, ...deferred])];
     if (new Set(review.assessment.map((a) => a.dimension)).size !== 5)
       throw new Error("The editorial review missed a dimension.");
     fixes = review.violations;
