@@ -871,3 +871,52 @@ test("safe editorial findings can be patched without discarding unrelated findin
   assert.equal(result.editorial.review.violations.length, 0);
   assert.equal(answers.length, 0);
 });
+
+test("editorial patch fills only immutable metadata from the reviewed candidate", async () => {
+  const original = happyVille();
+  original.scenes.find((s) => s.id === "stereo")!.id = "stereo_1";
+  const issue = { ...review, violations: ["stereo_1: the connection does not work."] };
+  const patch = {
+    ...original,
+    title: "",
+    logline: "",
+    voice: "",
+    notes: "wrong",
+    openQuestions: [],
+    scenes: [
+      {
+        ...original.scenes.find((s) => s.id === "stereo_1")!,
+        summary: "The connection is secure.",
+      },
+    ],
+    elements: [],
+  };
+  const answers = [plan, original, issue, patch, review];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async () => answers.shift());
+  assert.equal(
+    result.wire.scenes.find((s) => s.id === "stereo_1")?.summary,
+    "The connection is secure.",
+  );
+  assert.equal(result.wire.voice, original.voice);
+  assert.equal(result.wire.title, original.title);
+});
+
+test("editorial patches cannot silently rename or move a targeted scene", async () => {
+  const original = happyVille();
+  original.scenes.find((s) => s.id === "stereo")!.id = "stereo_1";
+  const issue = { ...review, violations: ["stereo_1: the connection does not work."] };
+  const patch = {
+    ...original,
+    scenes: [
+      { ...original.scenes.find((s) => s.id === "stereo_1")!, title: "Unapproved new title" },
+    ],
+    elements: [],
+  };
+  const answers = [plan, original, issue, patch, original, review];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async ({ system }) => {
+    const answer = answers.shift();
+    if (answer === original && answers.length === 1) assert.doesNotMatch(system, /EDITORIAL PATCH/);
+    return answer;
+  });
+  assert.equal(result.wire.scenes.find((s) => s.id === "stereo_1")?.title, "Stereo");
+});

@@ -6,6 +6,7 @@ import { generateStructuredResponse } from "../engine/provider.server";
 import {
   normalizeAwarenessReferences,
   entries,
+  address,
   workErrors,
   workGuide,
   workJSON,
@@ -145,6 +146,19 @@ export function editorialBatch(work: Work, findings: string[]) {
   return { findings: selected, ids: [...ids] };
 }
 
+/** Metadata is not part of an editorial patch; restore it from the reviewed candidate. */
+export function patchMetadata(raw: unknown, before: Work): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  return {
+    ...raw,
+    title: before.title,
+    logline: before.logline,
+    voice: before.voice,
+    notes: before.notes,
+    openQuestions: before.openQuestions,
+  };
+}
+
 type Request = Parameters<typeof generateStructuredResponse>[0];
 export async function ghostwrite(
   system: string,
@@ -267,7 +281,8 @@ export async function ghostwrite(
       effort: "high",
       timeoutMs: 900000,
     });
-    const parsed = workSchema.safeParse(normalizeAwarenessReferences(raw));
+    const patchRaw = targeted.length && lastReviewed ? patchMetadata(raw, lastReviewed.wire) : raw;
+    const parsed = workSchema.safeParse(normalizeAwarenessReferences(patchRaw));
     if (!parsed.success) {
       if (targeted.length && lastReviewed) {
         allowTargeted = false;
@@ -283,6 +298,14 @@ export async function ghostwrite(
     let wire = parsed.data;
     if (targeted.length && lastReviewed) {
       try {
+        const originalEntries = new Map(
+          entries(lastReviewed.wire).map((entry) => [entry.id, entry]),
+        );
+        for (const entry of entries(wire)) {
+          const original = originalEntries.get(entry.id);
+          if (original && JSON.stringify(address(entry)) !== JSON.stringify(address(original)))
+            throw new Error("An editorial patch cannot rename or move an entry.");
+        }
         wire = mergeRevision(lastReviewed.wire, wire, targeted);
         wire.notes = lastReviewed.wire.notes;
         wire.openQuestions = lastReviewed.wire.openQuestions;

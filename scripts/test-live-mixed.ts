@@ -1,0 +1,76 @@
+/** Resume a synthetic complete-book test at its recorded editorial review. */
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { ghostwrite, editorialBatch } from "../src/lib/draft/ghostwriter.server";
+import { DRAFT_PROMPT, buildDraftInput } from "../src/lib/draft/build.server";
+import { generateStructuredResponse, activeModel } from "../src/lib/engine/provider.server";
+import { entries } from "../src/lib/draft/work";
+const reusePatch = process.argv.includes("--reuse-patch");
+const dir = reusePatch ? ".mixed-verified.local" : ".mixed-eval.local";
+await mkdir(dir, { recursive: true, mode: 0o700 });
+const version = JSON.parse(await readFile(".haiku-scifi.local/version.json", "utf8"));
+const source = await readFile(".haiku-scifi.local/input.txt", "utf8");
+const before = version.draft.work,
+  plan = version.draft.editorial.plan,
+  review = version.draft.editorial.review;
+const batch = editorialBatch(before, review.violations);
+if (!batch.findings.length || batch.findings.length === review.violations.length)
+  throw Error("The saved evaluation does not have mixed findings");
+const input = buildDraftInput(
+  [{ id: "synthetic", createdAt: "2026", text: source, attribution: "author" }],
+  "novel",
+  null,
+);
+let count = 0;
+const trace: Array<{ stage: string; mode: string; ms: number }> = [];
+const result = await ghostwrite(DRAFT_PROMPT, input, [source], async (options) => {
+  count++;
+  if (count === 1) return plan;
+  if (count === 2) return before;
+  if (count === 3) return review;
+  const start = Date.now();
+  const mode = options.system.includes("EDITORIAL PATCH")
+    ? "patch"
+    : options.schemaName === "storymatic_review"
+      ? "review"
+      : "full-correction";
+  console.log("Running", mode, "with", activeModel());
+  const value =
+    reusePatch && count === 4
+      ? JSON.parse(await readFile(".mixed-eval.local/response-4.json", "utf8"))
+      : await generateStructuredResponse(options);
+  trace.push({ stage: options.schemaName, mode, ms: Date.now() - start });
+  await writeFile(dir + "/response-" + count + ".json", JSON.stringify(value, null, 2), {
+    mode: 0o600,
+  });
+  return value;
+});
+const resultMap = new Map(entries(result.wire).map((e) => [e.id, e]));
+await writeFile(
+  dir + "/report.json",
+  JSON.stringify(
+    {
+      model: activeModel(),
+      firstStages: reusePatch
+        ? "saved Haiku plan, draft, review and live patch"
+        : "saved Haiku plan, draft and review",
+      initialFindings: review.violations.length,
+      selectedFindings: batch.findings,
+      selectedIds: batch.ids,
+      deferred: review.violations.filter((x: string) => !batch.findings.includes(x)),
+      finalFindings: result.editorial.review.violations,
+      trace,
+      entries: resultMap.size,
+    },
+    null,
+    2,
+  ),
+  { mode: 0o600 },
+);
+await writeFile(dir + "/result.json", JSON.stringify(result, null, 2), { mode: 0o600 });
+console.log(
+  "Complete",
+  result.wire.scenes.length,
+  "scenes,",
+  result.editorial.review.violations.length,
+  "review findings",
+);
