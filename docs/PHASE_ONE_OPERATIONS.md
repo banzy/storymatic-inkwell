@@ -29,3 +29,5 @@ If a worker dies after writing a transient failure but before scheduling its ret
 A worker reclaiming a job can also recover a transient provider failure if the previous worker stopped after recording the failure but before scheduling the retry. A process-level test covers this window. One additional live Haiku 5.5 single-finding patch passed structural validation; the broader mixed-finding behavior was checked with scripted responses, not a live complete-book run.
 
 When a focused editorial finding targets a scene, the containing chapter is included in the patch scope. The model is instructed to reconcile its summary and the complete merged draft is reviewed. This reduces one source of inconsistency but does not deterministically prove semantic agreement.
+
+Focused editorial repairs treat a chapter and all of its scenes as one consistency boundary. If the selected chapter scope would exceed 16 entries, the finding is left for a full correction. This allows the model to reconcile sibling scenes with the chapter summary, but the model must still judge which details need changing and full-book review remains necessary.

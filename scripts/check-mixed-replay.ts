@@ -3,11 +3,21 @@ import { ghostwrite, editorialBatch } from "../src/lib/draft/ghostwriter.server"
 import { DRAFT_PROMPT, buildDraftInput } from "../src/lib/draft/build.server";
 import { entries } from "../src/lib/draft/work";
 const dir = process.argv[2] ?? ".mixed-verified.local";
-const version = JSON.parse(await readFile(".haiku-scifi.local/version.json", "utf8"));
-const source = await readFile(".haiku-scifi.local/input.txt", "utf8");
+const version = JSON.parse(
+  await readFile(
+    process.env["STORYMATIC_BASE_VERSION"] ?? ".haiku-scifi.local/version.json",
+    "utf8",
+  ),
+);
+const source = await readFile(
+  process.env["STORYMATIC_BASE_INPUT"] ?? ".haiku-scifi.local/input.txt",
+  "utf8",
+);
 const before = version.draft.work,
   plan = version.draft.editorial.plan,
-  review = version.draft.editorial.review;
+  review = structuredClone(version.draft.editorial.review);
+if (process.env["STORYMATIC_TEST_FINDING"])
+  review.violations.unshift(process.env["STORYMATIC_TEST_FINDING"]);
 const batch = editorialBatch(before, review.violations);
 const deferred = review.violations.filter((x: string) => !batch.findings.includes(x));
 if (!batch.findings.length || !deferred.length) throw Error("Missing mixed findings");

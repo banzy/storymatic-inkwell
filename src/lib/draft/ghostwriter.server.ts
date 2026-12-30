@@ -154,7 +154,13 @@ export function editorialBatch(work: Work, findings: string[]) {
       }
       if (!targets.includes(parents[0]!.id)) targets.push(parents[0]!.id);
     }
-    if (missingParent || new Set([...ids, ...targets]).size > 16) continue;
+    if (missingParent) continue;
+    // A changed unit summary must stay consistent with every scene it summarizes.
+    const units = work.elements.filter((item) => item.kind === "unit" && targets.includes(item.id));
+    for (const unit of units)
+      for (const scene of work.scenes.filter((item) => item.unit === unit.title))
+        if (!targets.includes(scene.id)) targets.push(scene.id);
+    if (new Set([...ids, ...targets]).size > 16) continue;
     selected.push(finding);
     targets.forEach((id) => ids.add(id));
   }
@@ -279,7 +285,7 @@ export async function ghostwrite(
     const selective = targeted.length
       ? "\nEDITORIAL PATCH: Return only these existing entries: " +
         JSON.stringify(targeted) +
-        ". Each selected scene's containing chapter is included: reconcile its summary with the revised scene, and preserve it if already consistent. Do not add, remove, reorder, rename or change other entries. Full context is provided for reasoning."
+        ". Each selected chapter and all of its scenes are included: reconcile the summary and scenes with each other, and preserve entries that are already consistent. Do not add, remove, reorder, rename or change other entries. Full context is provided for reasoning."
       : "";
     const raw = await request({
       system: common + "\n" + system + "\n" + workGuide + scope + selective,

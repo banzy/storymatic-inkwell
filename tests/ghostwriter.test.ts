@@ -762,12 +762,9 @@ test("editorial repairs target named entries and retain unrelated story content"
   const issue = { ...review, violations: ["stereo_1: the connection does not work."] };
   const updated = {
     ...original,
-    scenes: [
-      {
-        ...original.scenes.find((s) => s.id === "stereo_1")!,
-        summary: "Adam connects the stereo securely.",
-      },
-    ],
+    scenes: original.scenes.map((s) =>
+      s.id === "stereo_1" ? { ...s, summary: "Adam connects the stereo securely." } : s,
+    ),
     elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const answers = [plan, original, issue, updated, review];
@@ -847,12 +844,9 @@ test("safe editorial findings can be patched without discarding unrelated findin
   };
   const patch = {
     ...original,
-    scenes: [
-      {
-        ...original.scenes.find((s) => s.id === "stereo_1")!,
-        summary: "The connection is secure.",
-      },
-    ],
+    scenes: original.scenes.map((s) =>
+      s.id === "stereo_1" ? { ...s, summary: "The connection is secure." } : s,
+    ),
     elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const afterReview = { ...review, violations: [] };
@@ -883,12 +877,9 @@ test("editorial patch fills only immutable metadata from the reviewed candidate"
     voice: "",
     notes: "wrong",
     openQuestions: [],
-    scenes: [
-      {
-        ...original.scenes.find((s) => s.id === "stereo_1")!,
-        summary: "The connection is secure.",
-      },
-    ],
+    scenes: original.scenes.map((s) =>
+      s.id === "stereo_1" ? { ...s, summary: "The connection is secure." } : s,
+    ),
     elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const answers = [plan, original, issue, patch, review];
@@ -929,14 +920,16 @@ test("editorial scene repairs include the containing unit and leave other units 
   const issue = { ...review, violations: ["scene_99: change the scene outcome."] };
   const patch = {
     ...original,
-    scenes: [{ ...scene, summary: "Adam preserves the record." }],
+    scenes: original.scenes.map((s) =>
+      s.id === scene.id ? { ...s, summary: "Adam preserves the record." } : s,
+    ),
     elements: [{ ...chapter, text: "Adam preserves the record in Spain." }],
   };
   const responses = [plan, original, issue, patch, review];
   const result = await ghostwrite(DRAFT_PROMPT, words, [words], async ({ system }) => {
     const answer = responses.shift();
     if (answer === patch) {
-      assert.match(system, /containing chapter/);
+      assert.match(system, /all of its scenes/);
       assert.match(system, new RegExp(chapter.id));
     }
     return answer;
@@ -953,4 +946,24 @@ test("editorial scene repairs include the containing unit and leave other units 
     result.wire.scenes.filter((e) => e.id !== scene.id),
     original.scenes.filter((e) => e.id !== scene.id),
   );
+});
+
+test("editorial scope includes every sibling scene or falls back when a chapter is too large", async () => {
+  const { editorialBatch } = await import("../src/lib/draft/ghostwriter.server");
+  const book = happyVille();
+  const chapter = book.elements.find((e) => e.kind === "unit" && e.title === "Spain")!;
+  chapter.id = "unit_90";
+  const scene = book.scenes[0]!;
+  scene.id = "scene_90";
+  const batch = editorialBatch(book, ["scene_90: clarify the result."]);
+  assert.ok(batch.ids.includes(chapter.id));
+  assert.ok(book.scenes.every((s) => batch.ids.includes(s.id)));
+  const byChapter = editorialBatch(book, ["unit_90: clarify the chapter summary."]);
+  assert.ok(book.scenes.every((s) => byChapter.ids.includes(s.id)));
+  for (let i = 0; i < 20; i++)
+    book.scenes.push({ ...scene, id: "scene_extra_" + i, title: "extra " + i });
+  assert.deepEqual(editorialBatch(book, ["scene_90: clarify the result."]), {
+    ids: [],
+    findings: [],
+  });
 });

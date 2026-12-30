@@ -10,11 +10,21 @@ const dir =
   process.env["STORYMATIC_MIXED_DIR"] ??
   (reusePatch ? ".mixed-verified.local" : ".mixed-eval.local");
 await mkdir(dir, { recursive: true, mode: 0o700 });
-const version = JSON.parse(await readFile(".haiku-scifi.local/version.json", "utf8"));
-const source = await readFile(".haiku-scifi.local/input.txt", "utf8");
+const version = JSON.parse(
+  await readFile(
+    process.env["STORYMATIC_BASE_VERSION"] ?? ".haiku-scifi.local/version.json",
+    "utf8",
+  ),
+);
+const source = await readFile(
+  process.env["STORYMATIC_BASE_INPUT"] ?? ".haiku-scifi.local/input.txt",
+  "utf8",
+);
 const before = version.draft.work,
   plan = version.draft.editorial.plan,
-  review = version.draft.editorial.review;
+  review = structuredClone(version.draft.editorial.review);
+if (process.env["STORYMATIC_TEST_FINDING"])
+  review.violations.unshift(process.env["STORYMATIC_TEST_FINDING"]);
 const batch = editorialBatch(before, review.violations);
 if (!batch.findings.length || batch.findings.length === review.violations.length)
   throw Error("The saved evaluation does not have mixed findings");
@@ -43,7 +53,15 @@ const result = await ghostwrite(DRAFT_PROMPT, input, [source], async (options) =
     cached ? "" : `with ${activeModel()}`,
   );
   const value = cached
-    ? JSON.parse(await readFile(".mixed-eval.local/response-" + count + ".json", "utf8"))
+    ? JSON.parse(
+        await readFile(
+          (process.env["STORYMATIC_RESUME_DIR"] ?? ".mixed-eval.local") +
+            "/response-" +
+            count +
+            ".json",
+          "utf8",
+        ),
+      )
     : await generateStructuredResponse(options);
   trace.push({
     stage: options.schemaName,
