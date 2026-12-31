@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { impactLabels, type ChangeProposal } from "@/lib/draft/change";
 import { unitBrief } from "@/lib/draft/brief";
 import { diffDrafts, type DraftChange } from "@/lib/draft/diff";
+import { groupRelatedFindings, type FindingGroup } from "@/lib/draft/findings";
 import { Textarea } from "@/components/ui/textarea";
 import {
   addStoryTalk,
@@ -465,8 +466,10 @@ function ProposalPanel({
   disabled,
   mode,
   suggestions,
+  findingGroups,
 }: {
   suggestions?: NonNullable<StoryDraft["editorial"]>["review"]["proposals"];
+  findingGroups?: FindingGroup[];
   projectId: string;
   disabled: boolean;
   mode: ProposalMode;
@@ -538,7 +541,7 @@ function ProposalPanel({
       <summary className="cursor-pointer text-sm font-semibold">
         {learning
           ? "Learn from the written pages"
-          : suggestions?.length
+          : suggestions?.length || findingGroups?.length
             ? "Explore Storymatic’s proposals or make a change"
             : "Change something fundamental"}
         <span className="ml-2 font-normal text-muted-foreground">
@@ -574,6 +577,48 @@ function ProposalPanel({
                     >
                       Add to my proposed change
                     </Button>
+                  </div>
+                ))}
+                {findingGroups?.map((group, index) => (
+                  <div key={index} className="space-y-2 border-b border-border pb-3 text-sm">
+                    <p className="font-medium">{group.findings[0]}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || disabled}
+                      onClick={() =>
+                        setText((current) =>
+                          [current, group.findings[0]].filter(Boolean).join("\n"),
+                        )
+                      }
+                    >
+                      Add to my proposed change
+                    </Button>
+                    {group.findings.length > 1 && (
+                      <details>
+                        <summary className="cursor-pointer text-muted-foreground">
+                          {group.findings.length - 1} potentially related{" "}
+                          {group.findings.length === 2 ? "finding" : "findings"}
+                        </summary>
+                        {group.findings.slice(1).map((finding, relatedIndex) => (
+                          <div key={relatedIndex} className="mt-2 space-y-2">
+                            <p>{finding}</p>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={busy || disabled}
+                              onClick={() =>
+                                setText((current) => [current, finding].filter(Boolean).join("\n"))
+                              }
+                            >
+                              Add this finding
+                            </Button>
+                          </div>
+                        ))}
+                      </details>
+                    )}
                   </div>
                 ))}
                 <label htmlFor="story-change" className="sr-only">
@@ -859,6 +904,7 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
       </p>
     );
   const sceneCount = draft.structure.reduce((sum, unit) => sum + unit.scenes.length, 0);
+  const findingGroups = groupRelatedFindings(draft.work, draft.editorial?.review.violations ?? []);
 
   return (
     <FilterContext.Provider value={filter}>
@@ -923,16 +969,8 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
           <ProposalPanel
             key={`${mode}-${meta.version}`}
             mode={mode}
-            suggestions={[
-              ...(draft.editorial?.review.proposals ?? []),
-              ...(mode === "change"
-                ? (draft.editorial?.review.violations ?? []).map((issue) => ({
-                    change: issue,
-                    reason: "Editorial finding to review",
-                    cost: "The proposed fix is a suggestion; review the consequences before applying.",
-                  }))
-                : []),
-            ]}
+            suggestions={draft.editorial?.review.proposals ?? []}
+            findingGroups={mode === "change" ? findingGroups : []}
             projectId={projectId}
             disabled={shown !== complete[0]?.version || isBuilding(latest, now)}
           />
@@ -950,8 +988,23 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
               include suggestions for you to judge.
             </p>
             <ul className="list-disc space-y-1 pl-5">
-              {draft.editorial.review.violations.map((issue, index) => (
-                <li key={index}>{issue}</li>
+              {findingGroups.map((group, index) => (
+                <li key={index}>
+                  {group.findings[0]}
+                  {group.findings.length > 1 && (
+                    <details>
+                      <summary className="cursor-pointer text-muted-foreground">
+                        {group.findings.length - 1} potentially related{" "}
+                        {group.findings.length === 2 ? "finding" : "findings"}
+                      </summary>
+                      <ul className="list-disc pl-5">
+                        {group.findings.slice(1).map((finding, relatedIndex) => (
+                          <li key={relatedIndex}>{finding}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </li>
               ))}
             </ul>
           </aside>
@@ -974,6 +1027,32 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
               <p>
                 <strong>Suggested next pass</strong> — {draft.editorial.review.nextPass}
               </p>
+            )}
+            {!!draft.editorial.findingChecks?.length && (
+              <details>
+                <summary className="cursor-pointer font-semibold">Earlier findings checked</summary>
+                <p className="text-muted-foreground">
+                  These are the editor model’s judgments; cited text does not prove the judgment.
+                </p>
+                <ul className="space-y-2 py-2">
+                  {draft.editorial.findingChecks.map((check, index) => (
+                    <li key={index}>
+                      <strong>{check.status}</strong> — {check.finding}
+                      <p>{check.explanation}</p>
+                      {(check.citations?.length
+                        ? check.citations
+                        : check.excerpt
+                          ? [{ entryId: check.entryId, excerpt: check.excerpt }]
+                          : []
+                      ).map((citation, citationIndex) => (
+                        <p key={citationIndex}>
+                          Evidence in {citation.entryId}: “{citation.excerpt}”
+                        </p>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              </details>
             )}
             {draft.editorial.leads?.map((lead) => (
               <p key={lead.topic}>

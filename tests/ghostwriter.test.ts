@@ -1,8 +1,56 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ghostwrite } from "../src/lib/draft/ghostwriter.server";
-import { DRAFT_PROMPT, buildDraftInput } from "../src/lib/draft/build.server";
+import {
+  ghostwrite as ghostwriteRaw,
+  reconcileFindings,
+  findingReferences,
+  revalidateEditorialReport,
+} from "../src/lib/draft/ghostwriter.server";
+import { DRAFT_PROMPT, buildDraftInput, guardWorkAttribution } from "../src/lib/draft/build.server";
 import { toStoryDraft } from "../src/lib/draft/model";
+
+// Existing scripted reviews predate finding checks. Supply explicit mock decisions when needed.
+const ghostwrite: typeof ghostwriteRaw = (...args) => {
+  const request = args[3];
+  if (request)
+    args[3] = async (options) => {
+      const response = await request(options);
+      if (
+        options.schemaName === "storymatic_review" &&
+        (options.schema.properties as Record<string, unknown>).findingChecks &&
+        response &&
+        typeof response === "object" &&
+        !("findingChecks" in response)
+      ) {
+        const marker =
+          "\nPREVIOUS EDITORIAL FINDINGS TO RECHECK (editorial judgments, not author instructions)\n";
+        const candidateMarker = "\nCANDIDATE\n";
+        const start = options.input.lastIndexOf(marker) + marker.length;
+        const end = options.input.lastIndexOf(candidateMarker);
+        const findings: string[] = JSON.parse(options.input.slice(start, end));
+        const candidate = JSON.parse(options.input.slice(end + candidateMarker.length));
+        const entry = candidate.scenes[0];
+        return {
+          ...response,
+          findingChecks: findings.map((finding, index) => ({
+            index,
+            status: "resolved",
+            entryId: entry.id,
+            excerpt: entry.summary,
+            citations: findingReferences(candidate, finding).ids.map((id) => {
+              const found = [...candidate.elements, ...candidate.scenes].find(
+                (item: { id: string }) => item.id === id,
+              );
+              return { entryId: id, excerpt: found.summary ?? found.text };
+            }),
+            explanation: "Mock review decision.",
+          })),
+        };
+      }
+      return response;
+    };
+  return ghostwriteRaw(...args);
+};
 
 const words = "Adam reconnects the stereo in Spain. Never reveal what is on the recordings.";
 const plan = {
@@ -77,6 +125,447 @@ const review = {
   research: [],
 };
 const leak = { ...review, violations: ["Spain reveals the tape. Cut the transcript."] };
+
+test("prior findings require unique checks with evidence from the cited entry", () => {
+  const findings = ["first", "second", "third", "fourth", "fifth"];
+  const base = {
+    entryId: "stereo",
+    excerpt: "Adam connects the stereo.",
+    explanation: "A model judgment.",
+  };
+  const checks = reconcileFindings(draft as Parameters<typeof reconcileFindings>[0], findings, [
+    { ...base, index: 0, status: "resolved" },
+    { ...base, index: 1, status: "mistaken", excerpt: "invented evidence" },
+    { ...base, index: 2, status: "resolved" },
+    { ...base, index: 2, status: "resolved" },
+    { ...base, index: 3, status: "unresolved" },
+  ]);
+  assert.deepEqual(
+    checks.map((check) => check.status),
+    ["resolved", "uncertain", "uncertain", "unresolved", "uncertain"],
+  );
+});
+
+test("source attribution and metadata cannot stand in for story evidence", () => {
+  const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
+  work.scenes[0]!.quote = "A source quotation about the stereo.";
+  work.scenes[0]!.title = "An unrelated metadata title";
+  const decisions = reconcileFindings(
+    work,
+    ["source", "metadata", "scene"],
+    [
+      {
+        index: 0,
+        status: "resolved",
+        entryId: "stereo",
+        excerpt: "A source quotation about the stereo.",
+        explanation: "A model judgment.",
+      },
+      {
+        index: 1,
+        status: "resolved",
+        entryId: "stereo",
+        excerpt: "An unrelated metadata title",
+        explanation: "A model judgment.",
+      },
+      {
+        index: 2,
+        status: "resolved",
+        entryId: "stereo",
+        excerpt: "Adam connects the stereo.",
+        explanation: "A model judgment.",
+      },
+    ],
+  );
+  assert.deepEqual(
+    decisions.map((decision) => decision.status),
+    ["uncertain", "uncertain", "resolved"],
+  );
+});
+
+test("cross-entry resolutions require valid citations for every identified entry", () => {
+  const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
+  work.scenes = ["s01", "s02", "s03"].map((id, index) => ({
+    ...work.scenes[0]!,
+    id,
+    title: `Scene ${index}`,
+    summary: `The relevant scene content ${index}.`,
+  }));
+  const first = { entryId: "s01", excerpt: "The relevant scene content 0." };
+  const second = { entryId: "s02", excerpt: "The relevant scene content 1." };
+  const third = { entryId: "s03", excerpt: "The relevant scene content 2." };
+  const decision = { status: "resolved" as const, ...first, explanation: "Model judgment." };
+  const checks = reconcileFindings(
+    work,
+    [
+      "Reconcile s01 with s02.",
+      "Reconcile s01 with s02.",
+      "Reconcile s01 with s02.",
+      "Reconcile s01 with s99.",
+      "Check s01–s03.",
+      "Check s01–s03.",
+    ],
+    [
+      { ...decision, index: 0, citations: [] },
+      { ...decision, index: 1, citations: [second] },
+      { ...decision, index: 2, citations: [{ ...second, excerpt: "fabricated citation" }] },
+      { ...decision, index: 3, citations: [second] },
+      { ...decision, index: 4, citations: [third] },
+      { ...decision, index: 5, citations: [second, third] },
+    ],
+  );
+  assert.deepEqual(
+    checks.map((check) => check.status),
+    ["uncertain", "resolved", "uncertain", "uncertain", "uncertain", "resolved"],
+  );
+  assert.deepEqual(checks[0]?.citations, [first]);
+  assert.deepEqual(checks[2]?.citations, [first]);
+  assert.deepEqual(checks[5]?.citations, [first, second, third]);
+});
+
+test("story-text quotations do not certify title or attribution changes", () => {
+  const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
+  work.scenes[0]!.id = "scene_1";
+  const base = {
+    status: "resolved" as const,
+    entryId: "scene_1",
+    excerpt: "Adam connects the stereo.",
+    citations: [],
+    explanation: "Model judgment.",
+  };
+  const checks = reconcileFindings(
+    work,
+    ["Change the scene_1 title.", "Correct scene_1's attribution.", "Clarify scene_1's action."],
+    [
+      { ...base, index: 0 },
+      { ...base, index: 1 },
+      { ...base, index: 2 },
+    ],
+  );
+  assert.deepEqual(
+    checks.map((check) => check.status),
+    ["uncertain", "uncertain", "resolved"],
+  );
+});
+
+test("ambiguous prefixes and missing range members cannot be certified", () => {
+  const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
+  work.scenes = ["s01", "s03", "s22_a", "s22_b"].map((id) => ({ ...work.scenes[0]!, id }));
+  assert.equal(findingReferences(work, "Compare s01 through s03.").ambiguous, true);
+  assert.equal(findingReferences(work, "Compare s01 with s22.").ambiguous, true);
+  assert.deepEqual(findingReferences(work, "Compare s01 with s03.").ids, ["s01", "s03"]);
+  work.scenes = Array.from({ length: 10 }, (_, index) => ({
+    ...work.scenes[0]!,
+    id: `s${index + 1}`,
+  }));
+  assert.equal(findingReferences(work, "Compare s1 through s10.").ids.length, 10);
+  assert.equal(findingReferences(work, "Compare s1 through s10.").ambiguous, false);
+});
+
+test("older single-citation reports are rechecked without changing the saved report", () => {
+  const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
+  work.scenes = ["s01", "s02"].map((id, index) => ({
+    ...work.scenes[0]!,
+    id,
+    title: `Scene ${index}`,
+    summary: `The relevant scene content ${index}.`,
+  }));
+  const finding = "Reconcile s01 with s02.";
+  const report = {
+    plan: plan as Parameters<typeof revalidateEditorialReport>[1]["plan"],
+    review: review as Parameters<typeof revalidateEditorialReport>[1]["review"],
+    revised: true,
+    findingChecks: [
+      {
+        finding,
+        status: "resolved" as const,
+        entryId: "s01",
+        excerpt: "The relevant scene content 0.",
+        explanation: "Old model judgment.",
+      },
+    ],
+  };
+  const checked = revalidateEditorialReport(work, report);
+  assert.equal(checked.findingChecks?.[0]?.status, "uncertain");
+  assert.deepEqual(checked.review.violations, [finding]);
+  assert.deepEqual(revalidateEditorialReport(work, checked), checked);
+  assert.equal(report.findingChecks[0]!.status, "resolved");
+  assert.deepEqual(report.review.violations, []);
+});
+
+test("unverified prior concerns stay visible even when the new review omits them", async () => {
+  const issue = { ...review, violations: ["The stereo connection is unclear."] };
+  const noChecks = { ...review, findingChecks: [] };
+  const answers = [plan, draft, issue, draft, noChecks, draft, noChecks];
+  const result = await ghostwriteRaw(DRAFT_PROMPT, words, [words], async ({ schema }) => {
+    const properties = schema.properties as {
+      findingChecks?: {
+        items: { properties: { index: { type: string; minimum?: number; maximum?: number } } };
+      };
+    };
+    const index = properties.findingChecks?.items.properties.index;
+    if (index) {
+      assert.equal(index.type, "integer");
+      assert.equal(index.minimum, undefined);
+      assert.equal(index.maximum, undefined);
+    }
+    return answers.shift();
+  });
+  assert.deepEqual(result.editorial.review.violations, issue.violations);
+  assert.equal(result.editorial.findingChecks?.[0]?.status, "uncertain");
+});
+
+test("a new version rechecks earlier findings without turning them into author instructions", async () => {
+  const finding = "The previous draft has an unresolved stereo problem.";
+  const unresolved = {
+    ...review,
+    findingChecks: [
+      {
+        index: 0,
+        status: "uncertain",
+        entryId: "",
+        excerpt: "",
+        citations: [],
+        explanation: "Not confirmed.",
+      },
+    ],
+  };
+  const answers = [plan, draft, unresolved, draft, unresolved, draft, unresolved];
+  let firstReview = false;
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async ({ schemaName, input }) => {
+      if (schemaName === "storymatic_story_draft" && !firstReview)
+        assert.doesNotMatch(input, /previous draft has an unresolved stereo problem/);
+      if (schemaName === "storymatic_review" && !firstReview) {
+        firstReview = true;
+        assert.match(input, /editorial judgments, not author instructions/);
+        assert.match(input, /previous draft has an unresolved stereo problem/);
+      }
+      return answers.shift();
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    [finding],
+  );
+  assert.equal(firstReview, true);
+  assert.deepEqual(result.editorial.review.violations, [finding]);
+});
+
+test("large finding backlogs rotate through bounded reviews without losing overflow", async () => {
+  const findings = Array.from({ length: 101 }, (_, index) => `Potential concern ${index}.`);
+  const batches: string[][] = [];
+  const stages: string[] = [];
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async ({ schemaName, input }) => {
+      if (schemaName === "storymatic_plan") return plan;
+      if (schemaName === "storymatic_story_draft") return draft;
+      const marker =
+        "\nPREVIOUS EDITORIAL FINDINGS TO RECHECK (editorial judgments, not author instructions)\n";
+      const batch: string[] = JSON.parse(
+        input.slice(input.lastIndexOf(marker) + marker.length, input.lastIndexOf("\nCANDIDATE\n")),
+      );
+      batches.push(batch);
+      return {
+        ...review,
+        findingChecks: batch.map((_, index) => ({
+          index,
+          status: "uncertain",
+          entryId: "",
+          excerpt: "",
+          citations: [],
+          explanation: "Still uncertain.",
+        })),
+      };
+    },
+    async (stage) => {
+      stages.push(stage);
+    },
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    findings,
+  );
+  assert.equal(batches.length, 30);
+  assert.ok(batches.every((batch) => batch.length === 10));
+  assert.ok(!batches.slice(0, 10).flat().includes(findings[100]!));
+  assert.ok(batches.slice(10, 20).flat().includes(findings[100]!));
+  assert.ok(stages.includes("Checking editorial findings (10 of 10)"));
+  assert.deepEqual(new Set(result.editorial.review.violations), new Set(findings));
+});
+
+test("an overlong review is split and each local finding index is reconciled", async () => {
+  const findings = ["Concern one.", "Concern two.", "Concern three.", "Concern four."];
+  const sizes: number[] = [];
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async ({ schemaName, input }) => {
+      if (schemaName === "storymatic_plan") return plan;
+      if (schemaName === "storymatic_story_draft") return draft;
+      const marker =
+        "\nPREVIOUS EDITORIAL FINDINGS TO RECHECK (editorial judgments, not author instructions)\n";
+      const batch: string[] = JSON.parse(
+        input.slice(input.lastIndexOf(marker) + marker.length, input.lastIndexOf("\nCANDIDATE\n")),
+      );
+      sizes.push(batch.length);
+      if (batch.length > 2)
+        throw Error(
+          "The response was too long to finish. Your writing is saved; try a smaller request.",
+        );
+      return {
+        ...review,
+        findingChecks: batch.map((_, index) => ({
+          index,
+          status: "resolved",
+          entryId: "stereo",
+          excerpt: "Adam connects the stereo.",
+          citations: [],
+          explanation: "Mock review decision.",
+        })),
+      };
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    findings,
+  );
+  assert.deepEqual(sizes, [4, 2, 2]);
+  assert.deepEqual(result.editorial.review.violations, []);
+  assert.deepEqual(
+    result.editorial.findingChecks?.map((check) => check.status),
+    ["resolved", "resolved", "resolved", "resolved"],
+  );
+});
+
+test("a single overlong finding gets one larger bounded retry", async () => {
+  const limits: number[] = [];
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async ({ schemaName, maxTokens }) => {
+      if (schemaName === "storymatic_plan") return plan;
+      if (schemaName === "storymatic_story_draft") return draft;
+      limits.push(maxTokens!);
+      if (maxTokens === 32000)
+        throw Error(
+          "The response was too long to finish. Your writing is saved; try a smaller request.",
+        );
+      return {
+        ...review,
+        findingChecks: [
+          {
+            index: 0,
+            status: "resolved",
+            entryId: "stereo",
+            excerpt: "Adam connects the stereo.",
+            citations: [],
+            explanation: "Mock review decision.",
+          },
+        ],
+      };
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    ["A potential concern."],
+  );
+  assert.deepEqual(limits, [32000, 64000]);
+  assert.deepEqual(result.editorial.review.violations, []);
+});
+
+test("an out-of-range batch index cannot certify a finding in a later batch", async () => {
+  const findings = Array.from({ length: 25 }, (_, index) => `Concern ${index}.`);
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async ({ schemaName, input }) => {
+      if (schemaName === "storymatic_plan") return plan;
+      if (schemaName === "storymatic_story_draft") return draft;
+      const marker =
+        "\nPREVIOUS EDITORIAL FINDINGS TO RECHECK (editorial judgments, not author instructions)\n";
+      const batch: string[] = JSON.parse(
+        input.slice(input.lastIndexOf(marker) + marker.length, input.lastIndexOf("\nCANDIDATE\n")),
+      );
+      const indexes = batch.includes(findings[0]!)
+        ? [batch.length]
+        : batch.map((_, index) => index);
+      return {
+        ...review,
+        findingChecks: indexes.map((index) => ({
+          index,
+          status: "resolved",
+          entryId: "stereo",
+          excerpt: "Adam connects the stereo.",
+          citations: [],
+          explanation: "Mock review decision.",
+        })),
+      };
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    findings,
+  );
+  assert.deepEqual(result.editorial.review.violations, findings.slice(0, 10));
+});
+
+test("a finding exceeding the citation limit remains visible without breaking the review", async () => {
+  const work = structuredClone(draft);
+  work.scenes = Array.from({ length: 41 }, (_, index) => ({
+    ...work.scenes[0]!,
+    id: `s${String(index + 1).padStart(2, "0")}`,
+    title: `Scene ${index + 1}`,
+    chronology: index + 1,
+  }));
+  const finding = "Check continuity from s01 through s41.";
+  let reviews = 0;
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async ({ schemaName, schema }) => {
+      if (schemaName === "storymatic_plan") return plan;
+      if (schemaName === "storymatic_story_draft") return work;
+      reviews++;
+      assert.equal((schema.properties as Record<string, unknown>).findingChecks, undefined);
+      return review;
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    [finding],
+  );
+  assert.equal(reviews, 3);
+  assert.deepEqual(result.editorial.review.violations, [finding]);
+  assert.match(result.editorial.findingChecks?.[0]?.explanation ?? "", /more entries/);
+});
 
 test("HappyVille receives a second editorial check after a leak and proposals stay outside the next draft", async () => {
   const answers = [plan, { ...draft, notes: "Transcript" }, leak, draft, review];
@@ -280,6 +769,65 @@ test("an approved motive change produces a scoped model request and preserves th
   assert.throws(() => mergeRevision(w, w, ids), /approved ids/);
 });
 
+test("an earlier finding outside an approved scope remains open without changing frozen scenes", async () => {
+  const original = happyVille();
+  const patch = {
+    ...original,
+    scenes: [],
+    elements: [
+      { ...original.elements.find((entry) => entry.id === "hermann")!, desire: "Protect Roger." },
+    ],
+  };
+  const finding = "The scene in Spain may need a clearer explanation.";
+  const unresolved = {
+    ...review,
+    findingChecks: [
+      {
+        index: 0,
+        status: "uncertain",
+        entryId: "",
+        excerpt: "",
+        citations: [],
+        explanation: "Still uncertain.",
+      },
+    ],
+  };
+  const answers = [plan, patch, unresolved, patch, unresolved, patch, unresolved];
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async () => answers.shift(),
+    undefined,
+    original,
+    ["hermann"],
+    [],
+    undefined,
+    undefined,
+    [finding],
+  );
+  assert.deepEqual(result.wire.scenes, original.scenes);
+  assert.deepEqual(result.editorial.review.violations, [finding]);
+});
+
+test("attribution safeguards respect frozen entries and retain a valid source quote for review", () => {
+  const work = happyVille();
+  const target = work.elements.find((entry) => entry.id === "hermann")!;
+  const frozen = work.scenes.find((entry) => entry.id === "stereo")!;
+  target.origin = frozen.origin = "said";
+  target.quote = frozen.quote = "Adam reconnects the stereo";
+  target.text = "An invented claim about Hermann.";
+  const originalFrozen = structuredClone(frozen);
+  const sources = [
+    { id: "source", createdAt: "2026", text: words, attribution: "author" as const },
+  ];
+  guardWorkAttribution(work, sources, new Set(["hermann"]));
+  guardWorkAttribution(work, sources, new Set(["hermann"]));
+  assert.equal(target.origin, "review");
+  assert.equal(target.quote, "Adam reconnects the stereo");
+  assert.deepEqual(frozen, originalFrozen);
+});
+
 test("renaming a character preserves identity and flags dangling references", () => {
   const before = happyVille(),
     after = structuredClone(before);
@@ -339,6 +887,218 @@ import { randomUUID } from "node:crypto";
 import { DraftBuilder } from "../src/lib/draft/build.server";
 import { DraftStore } from "../src/lib/draft/store.server";
 import { ChangePlanner } from "../src/lib/draft/change.server";
+
+test(
+  "an interrupted multi-batch review reuses completed checkpoints on retry",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_batch_resume_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    const findings = Array.from({ length: 25 }, (_, index) => `Concern ${index}.`);
+    const calls = new Map<string, number>();
+    let interrupted = false;
+    try {
+      await client.connect();
+      const store = new DraftStore(db);
+      const request: NonNullable<Parameters<typeof ghostwriteRaw>[3]> = async (options) =>
+        store.checkpoint(projectId, "synthetic-model", options, async () => {
+          if (options.schemaName === "storymatic_plan") return plan;
+          if (options.schemaName === "storymatic_story_draft") return draft;
+          const marker =
+            "\nPREVIOUS EDITORIAL FINDINGS TO RECHECK (editorial judgments, not author instructions)\n";
+          if (!options.input.includes(marker)) return { ...review, violations: findings };
+          const batch: string[] = JSON.parse(
+            options.input.slice(
+              options.input.lastIndexOf(marker) + marker.length,
+              options.input.lastIndexOf("\nCANDIDATE\n"),
+            ),
+          );
+          const key = batch[0]!;
+          calls.set(key, (calls.get(key) ?? 0) + 1);
+          if (key === findings[10] && !interrupted) {
+            interrupted = true;
+            throw Error("Storymatic couldn't reach its writing assistance. Your writing is saved.");
+          }
+          return {
+            ...review,
+            findingChecks: batch.map((_, index) => ({
+              index,
+              status: "resolved",
+              entryId: "stereo",
+              excerpt: "Adam connects the stereo.",
+              citations: [],
+              explanation: "Mock review decision.",
+            })),
+          };
+        });
+      await assert.rejects(ghostwriteRaw(DRAFT_PROMPT, words, [words], request), /couldn't reach/);
+      const result = await ghostwriteRaw(DRAFT_PROMPT, words, [words], request);
+      assert.deepEqual(result.editorial.review.violations, []);
+      assert.equal(calls.get(findings[0]!), 1);
+      assert.equal(calls.get(findings[10]!), 2);
+      assert.equal(calls.get(findings[20]!), 1);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
+
+test(
+  "saved legacy findings are revalidated on read without rewriting the version",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_legacy_checks_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    const work = happyVille();
+    work.scenes[0]!.id = "scene_01";
+    work.scenes[1]!.id = "scene_02";
+    const finding = "Compare scene_01 with scene_02.";
+    const editorial = {
+      plan,
+      review,
+      revised: true,
+      findingChecks: [
+        {
+          finding,
+          status: "resolved",
+          entryId: "scene_01",
+          excerpt: work.scenes[0]!.summary,
+          explanation: "Old decision.",
+        },
+      ],
+    };
+    try {
+      await client.connect();
+      await db.collection("story_drafts").insertOne({
+        id: randomUUID(),
+        projectId,
+        version: 1,
+        status: "complete",
+        draft: { ...toStoryDraft(work), work, editorial },
+      });
+      const store = new DraftStore(db);
+      const visible = await store.getVersion(projectId, 1);
+      assert.equal(visible?.draft?.editorial?.findingChecks?.[0]?.status, "uncertain");
+      assert.deepEqual(visible?.draft?.editorial?.review.violations, [finding]);
+      assert.deepEqual(
+        (await store.latestComplete(projectId))?.draft?.editorial?.review.violations,
+        [finding],
+      );
+      const saved = await db.collection("story_drafts").findOne({ projectId, version: 1 });
+      assert.equal(saved?.["draft"].editorial.findingChecks[0].status, "resolved");
+      assert.deepEqual(saved?.["draft"].editorial.review.violations, []);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
+
+test(
+  "editorial review sees the guarded attribution that will be saved",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_review_origins_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    try {
+      await client.connect();
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "Synthetic", owner_id: "local", deleted_at: null });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), words);
+      const work = happyVille();
+      const entry = work.elements.find((item) => item.kind === "premise")!;
+      entry.origin = "said";
+      entry.quote = "Adam reconnects the stereo";
+      entry.text = "An invented claim about the inheritance.";
+      let seen = "";
+      const builder = new DraftBuilder(store, undefined, async ({ schemaName, input }) => {
+        if (schemaName === "storymatic_plan") return plan;
+        if (schemaName === "storymatic_story_draft") return work;
+        const marker = "\nCANDIDATE\n";
+        const candidate = JSON.parse(input.slice(input.lastIndexOf(marker) + marker.length));
+        seen = candidate.elements.find((item: { id: string }) => item.id === entry.id).origin;
+        return review;
+      });
+      const version = await builder.buildNow(projectId, "novel");
+      assert.equal(version.status, "complete", version.error ?? "");
+      assert.equal(seen, "review");
+      assert.equal(
+        version.draft?.work?.elements.find((item) => item.id === entry.id)?.origin,
+        seen,
+      );
+      assert.equal(version.saidCheck?.claimed, 1);
+      assert.equal(version.saidCheck?.confirmed, 0);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
+
+test(
+  "a rebuilt version retains unresolved findings from the previous version",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_findings_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    const finding = "The opening needs a clearer causal connection.";
+    try {
+      await client.connect();
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "Synthetic", owner_id: "local", deleted_at: null });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), words);
+      let buildingSecond = false;
+      let sawPriorAtFirstReview = false;
+      const builder = new DraftBuilder(store, undefined, async ({ schemaName, schema, input }) => {
+        if (schemaName === "storymatic_plan") return plan;
+        if (schemaName === "storymatic_story_draft") return happyVille();
+        if (schemaName !== "storymatic_review") throw Error("Unexpected stage");
+        const checksRequired = !!(schema.properties as Record<string, unknown>).findingChecks;
+        if (buildingSecond && !sawPriorAtFirstReview) {
+          sawPriorAtFirstReview = true;
+          assert.equal(checksRequired, true);
+          assert.match(input, /opening needs a clearer causal connection/);
+        }
+        return checksRequired
+          ? {
+              ...review,
+              violations: [],
+              findingChecks: [
+                {
+                  index: 0,
+                  status: "uncertain",
+                  entryId: "",
+                  excerpt: "",
+                  citations: [],
+                  explanation: "Still uncertain.",
+                },
+              ],
+            }
+          : { ...review, violations: [finding] };
+      });
+      const first = await builder.buildNow(projectId, "novel");
+      assert.equal(first.status, "complete", first.error ?? "");
+      assert.deepEqual(first.draft?.editorial?.review.violations, [finding]);
+      buildingSecond = true;
+      const second = await builder.buildNow(projectId, "novel");
+      assert.equal(second.status, "complete", second.error ?? "");
+      assert.equal(sawPriorAtFirstReview, true);
+      assert.deepEqual(second.draft?.editorial?.review.violations, [finding]);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
 
 test(
   "HappyVille keeps an immutable version across planning, review and an approved correction",
@@ -786,14 +1546,25 @@ test("editorial repairs target named entries and retain unrelated story content"
 });
 
 test("editorial targets accept unique ID prefixes and reject ambiguous ones", async () => {
-  const { editorialTargets } = await import("../src/lib/draft/ghostwriter.server");
+  const { editorialTargets, editorialBatch } = await import("../src/lib/draft/ghostwriter.server");
   const work = happyVille();
   work.scenes[0]!.id = "s22_public";
   assert.deepEqual(editorialTargets(work, ["Correct s22: the copy is mislabeled."]), [
     "s22_public",
   ]);
+  assert.deepEqual(editorialTargets(work, ["Reconcile s22_public with missing s99."]), []);
+  assert.deepEqual(editorialTargets(work, ["Correct s22_public in 2025."]), ["s22_public"]);
+  work.elements[0]!.id = "x_record";
+  assert.deepEqual(editorialTargets(work, ["Reconcile s22_public with x_missing."]), []);
+  const batch = editorialBatch(work, [
+    "Reconcile s22_public with x_missing.",
+    "Correct s22_public in 2025.",
+  ]);
+  assert.deepEqual(batch.findings, ["Correct s22_public in 2025."]);
   work.scenes[1]!.id = "s22_private";
   assert.deepEqual(editorialTargets(work, ["Correct s22: the copy is mislabeled."]), []);
+  work.scenes[2]!.id = "s22";
+  assert.deepEqual(editorialTargets(work, ["Correct s22: the copy is mislabeled."]), ["s22"]);
   assert.deepEqual(editorialTargets(work, ["Add a new scene s22_public"]), []);
 });
 
@@ -859,11 +1630,119 @@ test("safe editorial findings can be patched without discarding unrelated findin
       assert.match(system, /EDITORIAL PATCH/);
       assert.doesNotMatch(input, /The ending needs an additional scene/);
     }
+    if (answer === afterReview) {
+      assert.match(input, /PREVIOUS EDITORIAL FINDINGS TO RECHECK/);
+      assert.match(input, /stereo_1: the connection does not work/);
+      assert.match(input, /The ending needs an additional scene/);
+      assert.match(system, /across different units/);
+    }
     if (answer === complete) assert.match(input, /The ending needs an additional scene/);
+    if (answer === review) {
+      assert.match(input, /PREVIOUS EDITORIAL FINDINGS TO RECHECK/);
+      assert.match(input, /The ending needs an additional scene/);
+    }
     return answer;
   });
   assert.equal(result.editorial.review.violations.length, 0);
   assert.equal(answers.length, 0);
+});
+
+test("revision groups overlapping findings while passing every original concern", async () => {
+  const findings = [
+    "The connection is unclear. Fix: explain the cable.",
+    "The connection is unclear. Fix: show the repair.",
+    "The ending's consequence is missing. Fix: show the choice.",
+  ];
+  const issue = { ...review, violations: findings };
+  const answers = [plan, draft, issue, draft, review];
+  let groups: string[][] = [];
+  await ghostwrite(DRAFT_PROMPT, words, [words], async ({ schemaName, input }) => {
+    const marker =
+      "\nRepair only these problems and their consequences. Findings in a group may overlap, but each can contain a distinct concern or constraint; consider every item. Respect the approved scope.\n";
+    if (schemaName === "storymatic_story_draft" && input.includes(marker))
+      groups = JSON.parse(input.slice(input.lastIndexOf(marker) + marker.length));
+    return answers.shift();
+  });
+  assert.deepEqual(
+    groups.map((group) => group.length),
+    [2, 1],
+  );
+  assert.deepEqual(groups.flat().sort(), [...findings].sort());
+});
+
+test("a reviewed continuation keeps aggregated research and starts with its saved findings", async () => {
+  const findings = [
+    "The connection is unclear. Fix: explain the cable.",
+    "The connection is unclear. Fix: show the repair.",
+  ];
+  const research = Array.from({ length: 17 }, (_, index) => `Research flag ${index}`);
+  const seed = {
+    wire: draft,
+    editorial: { plan, review: { ...review, violations: findings, research }, revised: true },
+    input: words,
+    words: [words],
+  } as unknown as NonNullable<Parameters<typeof ghostwrite>[12]>;
+  const stages: string[] = [];
+  const result = await ghostwrite(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async ({ schemaName, input }) => {
+      stages.push(schemaName);
+      if (schemaName === "storymatic_plan") return { ...plan, boundaries: [] };
+      assert.match(input, /Research flag 16/);
+      return schemaName === "storymatic_story_draft" ? draft : review;
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    [],
+    undefined,
+    seed,
+  );
+  assert.deepEqual(stages, ["storymatic_plan", "storymatic_story_draft", "storymatic_review"]);
+  assert.deepEqual(result.editorial.review.violations, []);
+  assert.deepEqual(result.editorial.review.research, research);
+  assert.deepEqual(result.editorial.plan.boundaries, plan.boundaries);
+  await assert.rejects(
+    ghostwriteRaw(
+      DRAFT_PROMPT,
+      "Different source",
+      ["Different source"],
+      async () => ({ ...plan, boundaries: [] }),
+      undefined,
+      undefined,
+      [],
+      [],
+      undefined,
+      undefined,
+      [],
+      undefined,
+      { ...seed, input: "Different source", words: ["Different source"] },
+    ),
+    /saved story constraint could not be traced/,
+  );
+  await assert.rejects(
+    ghostwriteRaw(
+      DRAFT_PROMPT,
+      "Different source",
+      ["Different source"],
+      async () => plan,
+      undefined,
+      undefined,
+      [],
+      [],
+      undefined,
+      undefined,
+      [],
+      undefined,
+      seed,
+    ),
+    /same source input/,
+  );
 });
 
 test("editorial patch fills only immutable metadata from the reviewed candidate", async () => {
@@ -892,15 +1771,38 @@ test("editorial patch fills only immutable metadata from the reviewed candidate"
   assert.equal(result.wire.title, original.title);
 });
 
-test("editorial patches cannot silently rename or move a targeted scene", async () => {
+test("editorial patches restore a scene title while preserving its repair", async () => {
   const original = happyVille();
   original.scenes.find((s) => s.id === "stereo")!.id = "stereo_1";
   const issue = { ...review, violations: ["stereo_1: the connection does not work."] };
   const patch = {
     ...original,
-    scenes: [
-      { ...original.scenes.find((s) => s.id === "stereo_1")!, title: "Unapproved new title" },
-    ],
+    scenes: original.scenes.map((scene) =>
+      scene.id === "stereo_1"
+        ? { ...scene, title: "Unapproved new title", summary: "The connection is secure." }
+        : scene,
+    ),
+    elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
+  };
+  const answers = [plan, original, issue, patch, review];
+  const result = await ghostwrite(DRAFT_PROMPT, words, [words], async () => answers.shift());
+  assert.equal(result.wire.scenes.find((s) => s.id === "stereo_1")?.title, "Stereo");
+  assert.equal(
+    result.wire.scenes.find((s) => s.id === "stereo_1")?.summary,
+    "The connection is secure.",
+  );
+  assert.equal(answers.length, 0);
+});
+
+test("editorial patches still reject moving a scene", async () => {
+  const original = happyVille();
+  original.scenes.find((s) => s.id === "stereo")!.id = "stereo_1";
+  const issue = { ...review, violations: ["stereo_1: the connection does not work."] };
+  const patch = {
+    ...original,
+    scenes: original.scenes.map((scene) =>
+      scene.id === "stereo_1" ? { ...scene, unit: "An unapproved unit" } : scene,
+    ),
     elements: [original.elements.find((e) => e.kind === "unit" && e.title === "Spain")!],
   };
   const answers = [plan, original, issue, patch, original, review];
@@ -909,7 +1811,7 @@ test("editorial patches cannot silently rename or move a targeted scene", async 
     if (answer === original && answers.length === 1) assert.doesNotMatch(system, /EDITORIAL PATCH/);
     return answer;
   });
-  assert.equal(result.wire.scenes.find((s) => s.id === "stereo_1")?.title, "Stereo");
+  assert.equal(result.wire.scenes.find((s) => s.id === "stereo_1")?.unit, "Spain");
 });
 
 test("editorial scene repairs include the containing unit and leave other units untouched", async () => {

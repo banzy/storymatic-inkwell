@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Db } from "mongodb";
 import type { EngineState } from "../engine/model";
 import type { ChangeProposal } from "./change";
+import { revalidateEditorialReport } from "./ghostwriter.server";
 import {
   isStale,
   type DraftVersion,
@@ -37,6 +38,15 @@ export class DraftStore {
   }
   private get versions() {
     return this.database.collection<DraftVersion & { _id?: unknown }>("story_drafts");
+  }
+
+  private evidenceChecked(version: DraftVersion | null): DraftVersion | null {
+    const draft = version?.draft;
+    if (!version || !draft?.work || !draft.editorial) return version;
+    return {
+      ...version,
+      draft: { ...draft, editorial: revalidateEditorialReport(draft.work, draft.editorial) },
+    };
   }
 
   async project(projectId: string) {
@@ -174,18 +184,24 @@ export class DraftStore {
   }
 
   async getVersion(projectId: string, version: number): Promise<DraftVersion | null> {
-    return this.versions.findOne({ projectId, version }, { projection: { _id: 0 } });
+    return this.evidenceChecked(
+      await this.versions.findOne({ projectId, version }, { projection: { _id: 0 } }),
+    );
   }
 
   async latestComplete(projectId: string): Promise<DraftVersion | null> {
-    return this.versions.findOne(
-      { projectId, status: "complete" },
-      { projection: { _id: 0 }, sort: { version: -1 } },
+    return this.evidenceChecked(
+      await this.versions.findOne(
+        { projectId, status: "complete" },
+        { projection: { _id: 0 }, sort: { version: -1 } },
+      ),
     );
   }
 
   async latestVersion(projectId: string): Promise<DraftVersion | null> {
-    return this.versions.findOne({ projectId }, { projection: { _id: 0 }, sort: { version: -1 } });
+    return this.evidenceChecked(
+      await this.versions.findOne({ projectId }, { projection: { _id: 0 }, sort: { version: -1 } }),
+    );
   }
 
   async start(input: {

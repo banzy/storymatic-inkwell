@@ -34,6 +34,7 @@ const input = buildDraftInput(
   null,
 );
 let count = 0;
+let legacyAdapted = false;
 const trace: Array<{ stage: string; mode: string; ms: number; source: string }> = [];
 const result = await ghostwrite(DRAFT_PROMPT, input, [source], async (options) => {
   count++;
@@ -48,11 +49,11 @@ const result = await ghostwrite(DRAFT_PROMPT, input, [source], async (options) =
       : "full-correction";
   const cached = (reusePatch && count === 4) || (count >= 4 && count <= resumeThrough);
   console.log(
-    cached ? "Replaying saved Haiku response for" : "Running",
+    cached ? "Replaying saved response for" : "Running",
     mode,
     cached ? "" : `with ${activeModel()}`,
   );
-  const value = cached
+  let value = cached
     ? JSON.parse(
         await readFile(
           (process.env["STORYMATIC_RESUME_DIR"] ?? ".mixed-eval.local") +
@@ -63,11 +64,63 @@ const result = await ghostwrite(DRAFT_PROMPT, input, [source], async (options) =
         ),
       )
     : await generateStructuredResponse(options);
+  if (
+    cached &&
+    process.env["STORYMATIC_REPLAY_UNCHECKED"] === "1" &&
+    (options.schema.properties as Record<string, unknown>).findingChecks &&
+    value &&
+    typeof value === "object" &&
+    !("findingChecks" in value)
+  ) {
+    legacyAdapted = true;
+    // Historical reviews did not record individual checks. Never invent resolutions on replay.
+    const marker =
+      "\nPREVIOUS EDITORIAL FINDINGS TO RECHECK (editorial judgments, not author instructions)\n";
+    const prior: string[] = JSON.parse(
+      options.input.slice(
+        options.input.lastIndexOf(marker) + marker.length,
+        options.input.lastIndexOf("\nCANDIDATE\n"),
+      ),
+    );
+    value = {
+      ...value,
+      findingChecks: prior.map((_, index) => ({
+        index,
+        status: "uncertain",
+        entryId: "",
+        excerpt: "",
+        citations: [],
+        explanation: "The saved review did not record a finding-level check.",
+      })),
+    };
+  }
+  if (
+    cached &&
+    value &&
+    typeof value === "object" &&
+    "findingChecks" in value &&
+    Array.isArray(value.findingChecks)
+  ) {
+    if (value.findingChecks.some((check: Record<string, unknown>) => !("citations" in check))) {
+      if (process.env["STORYMATIC_REPLAY_UNCHECKED"] !== "1")
+        throw Error(
+          "Saved reviews use an older citation protocol; opt in to an explicitly adapted replay.",
+        );
+      legacyAdapted = true;
+    }
+    value = {
+      ...value,
+      findingChecks: value.findingChecks.map((check: Record<string, unknown>) => ({
+        ...check,
+        citations: check.citations ?? [],
+      })),
+    };
+  }
   trace.push({
     stage: options.schemaName,
     mode,
     ms: Date.now() - start,
-    source: cached ? "saved Haiku response" : activeModel(),
+    source: cached ? "saved response" : activeModel(),
   });
   await writeFile(dir + "/response-" + count + ".json", JSON.stringify(value, null, 2), {
     mode: 0o600,
@@ -80,8 +133,9 @@ await writeFile(
   JSON.stringify(
     {
       model: activeModel(),
+      legacyAdapted,
       firstStages: resumeThrough
-        ? `saved Haiku plan, draft, review and responses through ${resumeThrough}`
+        ? `saved plan, draft, review and responses through ${resumeThrough}`
         : reusePatch
           ? "saved Haiku plan, draft, review and live patch"
           : "saved Haiku plan, draft and review",

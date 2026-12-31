@@ -23,7 +23,9 @@ const deferred = review.violations.filter((x: string) => !batch.findings.include
 if (!batch.findings.length || !deferred.length) throw Error("Missing mixed findings");
 let call = 0,
   unchanged = false,
-  deferredRetained = false;
+  deferredRetained = false,
+  priorFindingsRechecked = false,
+  legacyAdapted = false;
 const result = await ghostwrite(
   DRAFT_PROMPT,
   buildDraftInput(
@@ -38,6 +40,12 @@ const result = await ghostwrite(
     if (call === 2) return before;
     if (call === 3) return review;
     if (call === 5) {
+      if (
+        !review.violations.every((finding: string) =>
+          options.input.includes(JSON.stringify(finding)),
+        )
+      )
+        throw Error("Previous findings missing from patch review");
       const marker = "\nCANDIDATE\n";
       const candidate = JSON.parse(
         options.input.slice(options.input.lastIndexOf(marker) + marker.length),
@@ -49,10 +57,59 @@ const result = await ghostwrite(
       if (!unchanged) throw Error("Untargeted entry changed");
     }
     if (call === 6) {
-      deferredRetained = deferred.every((finding: string) => options.input.includes(finding));
+      deferredRetained = deferred.every((finding: string) =>
+        options.input.includes(JSON.stringify(finding)),
+      );
       if (!deferredRetained) throw Error("Deferred finding lost");
     }
-    return JSON.parse(await readFile(dir + "/response-" + call + ".json", "utf8"));
+    if (call === 7) {
+      const previousReview = JSON.parse(await readFile(dir + "/response-5.json", "utf8"));
+      priorFindingsRechecked = [...previousReview.violations, ...deferred].every(
+        (finding: string) => options.input.includes(JSON.stringify(finding)),
+      );
+      if (!priorFindingsRechecked) throw Error("Previous findings missing from full review");
+    }
+    const saved = JSON.parse(await readFile(dir + "/response-" + call + ".json", "utf8"));
+    if (
+      (options.schema.properties as Record<string, unknown>).findingChecks &&
+      !saved.findingChecks
+    ) {
+      if (process.env["STORYMATIC_REPLAY_UNCHECKED"] !== "1")
+        throw Error(
+          "Saved reviews predate finding checks; opt in to an explicitly adapted replay.",
+        );
+      legacyAdapted = true;
+      const marker =
+        "\nPREVIOUS EDITORIAL FINDINGS TO RECHECK (editorial judgments, not author instructions)\n";
+      const findings: string[] = JSON.parse(
+        options.input.slice(
+          options.input.lastIndexOf(marker) + marker.length,
+          options.input.lastIndexOf("\nCANDIDATE\n"),
+        ),
+      );
+      saved.findingChecks = findings.map((_, index) => ({
+        index,
+        status: "uncertain",
+        entryId: "",
+        excerpt: "",
+        citations: [],
+        explanation: "The saved review did not record a finding-level check.",
+      }));
+    }
+    if (Array.isArray(saved.findingChecks)) {
+      if (saved.findingChecks.some((check: Record<string, unknown>) => !("citations" in check))) {
+        if (process.env["STORYMATIC_REPLAY_UNCHECKED"] !== "1")
+          throw Error(
+            "Saved reviews use an older citation protocol; opt in to an explicitly adapted replay.",
+          );
+        legacyAdapted = true;
+      }
+      saved.findingChecks = saved.findingChecks.map((check: Record<string, unknown>) => ({
+        ...check,
+        citations: check.citations ?? [],
+      }));
+    }
+    return saved;
   },
 );
 const audit = {
@@ -61,6 +118,8 @@ const audit = {
   deferred: deferred.length,
   unchanged,
   deferredRetained,
+  priorFindingsRechecked,
+  legacyAdapted,
   finalFindings: result.editorial.review.violations.length,
   scenes: result.wire.scenes.length,
 };

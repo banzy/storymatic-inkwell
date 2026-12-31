@@ -16,7 +16,8 @@ import {
   type StoryFormat,
 } from "./model";
 import { research } from "./research.server";
-import { targets, type Work } from "./work";
+import { entries, targets, type Work } from "./work";
+import { structuralScope } from "./revision";
 import { ghostwrite } from "./ghostwriter.server";
 import type { ChangeProposal } from "./change";
 import { DraftConflict, DraftStore, type AuthorSource } from "./store.server";
@@ -119,6 +120,55 @@ export type BuildPayload = {
   change: ChangeProposal | null;
 };
 
+/** Apply source-attribution safeguards before the editor reads a candidate. */
+export function guardWorkAttribution(
+  work: Work,
+  sources: AuthorSource[],
+  editableIds?: Set<string>,
+): Work {
+  const authorParts = sources.flatMap((source) =>
+    authorEvidence(source.text, source.attribution === "mixed"),
+  );
+  const authorWords = authorParts.join("\n\n");
+  for (const e of [...work.elements, ...work.scenes]) {
+    if (editableIds && !editableIds.has(e.id)) continue;
+    if (
+      e.origin === "said" &&
+      (e.quote.length < 3 || !authorParts.some((part) => part.includes(e.quote)))
+    )
+      e.origin = "review";
+    if (e.origin !== "said") {
+      if (
+        e.origin !== "review" ||
+        e.quote.length < 3 ||
+        !authorParts.some((part) => part.includes(e.quote))
+      )
+        e.quote = "";
+      continue;
+    }
+    const claims =
+      "kind" in e
+        ? [
+            e.text,
+            e.detail,
+            ...e.people,
+            ...(e.kind === "character" ? [e.title, e.desire, e.fear, e.contradiction] : []),
+          ]
+        : [
+            e.summary,
+            e.pov,
+            ...e.people,
+            ...e.threads,
+            e.knowledge,
+            e.when,
+            e.turn,
+            ...e.awareness.map((a) => a.evidence),
+          ];
+    if (!claimsAreVerbatim(authorWords, claims)) e.origin = "review";
+  }
+  return work;
+}
+
 export class DraftBuilder {
   constructor(
     readonly store: DraftStore,
@@ -217,6 +267,7 @@ export class DraftBuilder {
   async execute({ projectId, format, sources, previous, version, change }: BuildPayload) {
     let interrupted = false;
     let currentStage = "";
+    let claimedBeforeGuard: number | undefined;
     try {
       const prior = previous?.draft?.work;
       const ids = prior && change && previous?.format === format ? targets(prior, change) : [];
@@ -261,24 +312,26 @@ export class DraftBuilder {
             previous?.draft?.editorial?.plan.boundaries,
             process.env["STORYMATIC_PUBLIC_RESEARCH"] === "1" ? research : undefined,
             change ?? undefined,
+            previous?.draft?.editorial?.review.violations ?? [],
+            (work) => {
+              claimedBeforeGuard = resolution(allElements(toStoryDraft(work))).said;
+              const oldIds = new Set(prior ? entries(prior).map((entry) => entry.id) : []);
+              const editable =
+                prior && change
+                  ? new Set([
+                      ...structuralScope(prior, change).update,
+                      ...entries(work)
+                        .filter((entry) => !oldIds.has(entry.id))
+                        .map((entry) => entry.id),
+                    ])
+                  : prior && ids.length
+                    ? new Set(ids)
+                    : undefined;
+              return guardWorkAttribution(work, sources, editable);
+            },
           );
       const work = raw as Work;
-      const claimed = editorial ? resolution(allElements(toStoryDraft(work))).said : undefined;
-      if (editorial) {
-        for (const e of [...work.elements, ...work.scenes]) {
-          if (
-            e.origin === "said" &&
-            (e.quote.length < 3 ||
-              !sources.some((s) =>
-                authorEvidence(s.text, s.attribution === "mixed").some((part) =>
-                  part.includes(e.quote),
-                ),
-              ))
-          )
-            e.origin = "review";
-          if (e.origin !== "said") e.quote = "";
-        }
-      }
+      const claimed = editorial ? claimedBeforeGuard : undefined;
       const parsed = editorial
         ? { success: true as const, data: work }
         : wireDraftSchema.safeParse(raw);
@@ -292,51 +345,26 @@ export class DraftBuilder {
       const authorWords = sources
         .flatMap((source) => authorEvidence(source.text, source.attribution === "mixed"))
         .join("\n\n");
-      if (editorial) {
-        for (const e of [...work.elements, ...work.scenes]) {
-          if (e.origin !== "said") continue;
-          const claims =
-            "kind" in e
-              ? [
-                  e.text,
-                  e.detail,
-                  ...e.people,
-                  ...(e.kind === "character" ? [e.title, e.desire, e.fear, e.contradiction] : []),
-                ]
-              : [
-                  e.summary,
-                  e.pov,
-                  ...e.people,
-                  ...e.threads,
-                  e.knowledge,
-                  e.when,
-                  e.turn,
-                  ...e.awareness.map((a) => a.evidence),
-                ];
-          if (!claimsAreVerbatim(authorWords, claims)) e.origin = "review";
-        }
-      }
       const typed = toStoryDraft(parsed.data);
       const draft = verifyOrigins(typed, authorWords);
       if (editorial) {
         draft.editorial = editorial;
         draft.work = work;
       }
-      await this.store.complete(version.id, draft, {
+      const saved = await this.store.complete(version.id, draft, {
         claimed: claimed ?? resolution(allElements(typed)).said,
         confirmed: resolution(allElements(draft)).said,
       });
-      if (editorial) await this.store.clearSteps(projectId).catch(() => undefined);
+      if (editorial && saved) await this.store.clearSteps(projectId).catch(() => undefined);
     } catch (error) {
-      // A structurally rejected response must never be replayed as a successful retry.
-      if (!interrupted && !this.generate)
-        await this.store.clearSteps(projectId).catch(() => undefined);
-      await this.store
+      const failed = await this.store
         .fail(
           version.id,
           error instanceof Error ? error.message : "The draft build did not finish.",
         )
-        .catch(() => undefined);
+        .catch(() => false);
+      if (failed && !interrupted && !this.generate)
+        await this.store.clearSteps(projectId).catch(() => undefined);
     }
   }
 }
