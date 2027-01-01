@@ -276,21 +276,19 @@ test(
       await db
         .collection("story_changes")
         .insertOne({ id: changeId, projectId, status: "applied", approved: [1], kind: "learned" });
-      await db
-        .collection("story_drafts")
-        .insertOne({
-          id: versionId,
+      await db.collection("story_drafts").insertOne({
+        id: versionId,
+        projectId,
+        status: "building",
+        createdAt: new Date(0).toISOString(),
+        queuedInput: {
           projectId,
-          status: "building",
-          createdAt: new Date(0).toISOString(),
-          queuedInput: {
-            projectId,
-            format: "novel",
-            sources: [],
-            previous: null,
-            change: { id: changeId, kind: "learned", approved: [0] },
-          },
-        });
+          format: "novel",
+          sources: [],
+          previous: null,
+          change: { id: changeId, kind: "learned", approved: [0] },
+        },
+      });
       worker = spawn(process.execPath, ["--import", "tsx", "scripts/story-worker.ts"], {
         cwd: process.cwd(),
         env: {
@@ -316,6 +314,98 @@ test(
         worker.kill("SIGKILL");
         await new Promise<void>((r) => worker!.once("exit", () => r()));
       }
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
+
+test(
+  "a replacement waits for the real lease to expire before reclaiming a killed worker's job",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"], timeout: 100000 },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    await client.connect();
+    const db = client.db("storymatic_natural_lease_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    let requests = 0,
+      reject = false;
+    let replacementRequestAt = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      if (reject) {
+        replacementRequestAt = Date.now();
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            type: "error",
+            error: { type: "invalid_request_error", message: "synthetic rejection" },
+          }),
+        );
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const workers: ChildProcess[] = [];
+    const start = () => {
+      const worker = spawn(process.execPath, ["--import", "tsx", "scripts/story-worker.ts"], {
+        cwd: process.cwd(),
+        env: {
+          PATH: process.env["PATH"],
+          MONGODB_URI: process.env["STORYMATIC_TEST_MONGODB_URI"],
+          MONGODB_DB: db.databaseName,
+          ANTHROPIC_API_KEY: "synthetic-test-key",
+          ANTHROPIC_MODEL: "claude-sonnet-5-6",
+          ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
+        },
+        stdio: "ignore",
+      });
+      workers.push(worker);
+      return worker;
+    };
+    try {
+      await db
+        .collection("projects")
+        .insertOne({
+          id: projectId,
+          title: "Synthetic natural lease",
+          owner_id: "local",
+          deleted_at: null,
+        });
+      const store = new DraftStore(db);
+      await store.addTalk(projectId, randomUUID(), "A gardener discovers a key.");
+      const queued = await new DraftBuilder(store).start(projectId, "novel");
+      await db
+        .collection("story_jobs")
+        .updateOne({ id: queued.id }, { $set: { "payload.version.model": "claude-sonnet-5-6" } });
+      const first = start();
+      await waitFor(async () => requests > 0);
+      const original = await db.collection("story_jobs").findOne({ id: queued.id });
+      assert.ok(original?.["availableAt"] instanceof Date);
+      const expires = original["availableAt"].getTime();
+      first.kill("SIGKILL");
+      await new Promise<void>((resolve) => first.once("exit", () => resolve()));
+      reject = true;
+      start();
+      await waitFor(
+        async () =>
+          (await db.collection("story_jobs").findOne({ id: queued.id }))?.["state"] === "done",
+        75000,
+      );
+      const reclaimed = await db.collection("story_jobs").findOne({ id: queued.id });
+      assert.ok(replacementRequestAt >= expires, "the worker must not reclaim a live lease");
+      assert.notEqual(reclaimed?.["lease"], original?.["lease"]);
+      assert.equal(reclaimed?.["epoch"], 2);
+      assert.equal((await store.getVersion(projectId, queued.version))?.status, "failed");
+      assert.ok(requests >= 2);
+    } finally {
+      for (const worker of workers)
+        if (worker.exitCode === null && worker.signalCode === null) {
+          worker.kill("SIGKILL");
+          await new Promise<void>((resolve) => worker.once("exit", () => resolve()));
+        }
+      server.closeAllConnections();
+      server.close();
       await db.dropDatabase();
       await client.close();
     }

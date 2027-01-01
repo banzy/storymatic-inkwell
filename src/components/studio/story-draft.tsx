@@ -1,4 +1,5 @@
 import { WorkReading } from "./work-reading";
+import { ManuscriptDraft } from "./manuscript-draft";
 import { Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1151,8 +1152,16 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
         {draft.notes && (
           <aside className="rounded-md border-l-2 border-primary bg-accent/40 px-4 py-3">
             <p className="text-xs font-semibold">From Storymatic</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Attribution labels can differ from these notes. Check each label and its source
+              excerpt.
+            </p>
             <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{draft.notes}</p>
           </aside>
+        )}
+
+        {meta.format === "novel" && draft.work && (
+          <ManuscriptDraft projectId={projectId} version={meta.version} title={draft.title} />
         )}
 
         {draft.openQuestions.length > 0 && (

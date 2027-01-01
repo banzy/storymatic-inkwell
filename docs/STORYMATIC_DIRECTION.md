@@ -1,7 +1,7 @@
 # Storymatic direction — draft first, refine in harmonics
 
 Revised 13 December 2026
-Status: current product direction. It replaces the bit-by-bit approach in the [master plan](STORYMATIC_MASTER_PLAN.md) and [backlog](STORYMATIC_IMPLEMENTATION_BACKLOG.md), which remain as reference for ideas that still apply (creative authority, secrets and viewpoint, evidence from prose).
+Status: story-development direction. The author has since expanded the standalone core to include provisional manuscript prose before integrations; the prose-only-through-Draften statements below are historical. It replaces the bit-by-bit approach in the [master plan](STORYMATIC_MASTER_PLAN.md) and [backlog](STORYMATIC_IMPLEMENTATION_BACKLOG.md), which remain as reference for ideas that still apply (creative authority, secrets and viewpoint, evidence from prose).
 
 **The ghostwriter has creative freedom. The author has creative sovereignty.**
 
@@ -16,7 +16,7 @@ In Develop, tell the story in any order and build a version. The current workflo
 3. A separate call to the same model reviews the draft against the sources, including when the audience and individual characters learn each secret. The system allows up to two revisions within the current scope. Structural problems block publication. If the final editorial review still reports problems, Book shows them prominently alongside the draft. The author judges the findings.
 4. In Book, open **Ghostwriter’s reading** to inspect the initial plan and research leads. The plan reflects ideas considered before revision. The draft is the resulting story. Explore a proposal, edit it and preview its consequences before applying it. Unselected proposals are excluded from subsequent draft and change prompts.
 
-A normal build uses three model calls and two revisions can bring the total to seven, excluding provider retries. Each pass still needs its full input to fit the model. Research leads are unverified. Long-term memory, selective regeneration and manuscript production are separate work.
+A normal build uses three model calls and two revisions can bring the total to seven, excluding provider retries. Each pass still needs its full input to fit the model. Research leads are unverified. Long-term memory and the polished editor remain separate work. The standalone core now includes an initial sequential manuscript-writing workflow, still subject to the limitations documented in Phase One operations.
 
 ### HappyVille editorial check
 

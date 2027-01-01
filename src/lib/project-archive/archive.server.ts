@@ -3,7 +3,7 @@ import { BSON, ObjectId, type Db, type Document } from "mongodb";
 import { DraftStore, sourceManifest, type AuthorSource } from "../draft/store.server";
 import { docToMarkdown } from "../prose";
 
-const camel = ["story_talk", "story_changes", "story_drafts"] as const;
+const camel = ["story_talk", "story_changes", "story_drafts", "story_prose_runs"] as const;
 const snake = [
   "chapters",
   "scenes",
@@ -86,6 +86,8 @@ function validateArchive(value: unknown): Archive {
   if (typeof id !== "string" || !uuid.test(id) || typeof value["project"]["title"] !== "string")
     throw Error("The backup's project identity is invalid.");
   const grouped = value["collections"];
+  // Version 1 archives made before manuscript drafting have no prose runs.
+  if (!("story_prose_runs" in grouped)) grouped["story_prose_runs"] = [];
   if (
     Object.keys(grouped).some((name) => !collections.includes(name as Name)) ||
     collections.some((name) => !Array.isArray(grouped[name]))
@@ -116,11 +118,20 @@ function validateArchive(value: unknown): Archive {
 function checkQuiescent(archive: Archive) {
   if (
     archive.collections.story_drafts.some((item) => item["status"] === "building") ||
+    archive.collections.story_prose_runs.some(
+      (item) => item["state"] === "queued" || item["state"] === "running",
+    ) ||
     archive.collections.story_jobs.some(
       (item) => item["state"] === "queued" || item["state"] === "running",
     )
   )
     throw Error("Wait for the story worker to finish before exporting a backup.");
+  if (
+    archive.collections.story_prose_runs.some(
+      (item) => plain(item["adoption"]) && item["adoption"]["status"] === "adopting",
+    )
+  )
+    throw Error("Finish adding the working manuscript before exporting a backup.");
   if (archive.collections.scene_readings.some((item) => item["status"] === "processing"))
     throw Error("Wait for the scene reading to finish before exporting a backup.");
   const turns = archive.engine?.["turns"];
@@ -188,6 +199,8 @@ function remapper(projectId: string, importedId: string) {
     if (value === null || value instanceof Date) return value;
     if (value instanceof ObjectId) return key === "_id" ? undefined : value;
     if (typeof value === "string") {
+      // These identify entries inside the immutable story plan, not database records.
+      if (collection === "story_prose_runs" && key === "sceneId") return value;
       if (!insideDraft && idKey(key) && uuid.test(value)) {
         if (!ids.has(value)) ids.set(value, randomUUID());
         return ids.get(value);

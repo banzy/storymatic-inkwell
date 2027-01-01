@@ -4,6 +4,7 @@ import { MongoClient } from "mongodb";
 import { randomUUID } from "node:crypto";
 import { DraftBuilder, type BuildPayload } from "../src/lib/draft/build.server";
 import { DraftStore } from "../src/lib/draft/store.server";
+import { processProseStep } from "../src/lib/manuscript-draft/service.server";
 const uri = process.env["MONGODB_URI"],
   name = process.env["MONGODB_DB"];
 if (!uri || !name) throw Error("MONGODB_URI and MONGODB_DB are required");
@@ -43,6 +44,8 @@ process.on("SIGINT", () => {
 });
 try {
   while (!stop) {
+    // Alternate one manuscript scene with a story-build claim, so neither queue starves.
+    const proseWorked = await processProseStep(db);
     // Repair an interrupted enqueue from the snapshot stored atomically with the version.
     const [orphan] = await db
       .collection("story_drafts")
@@ -121,7 +124,7 @@ try {
     );
     if (!job) {
       if (process.argv.includes("--once")) break;
-      await new Promise((r) => setTimeout(r, 1000));
+      if (!proseWorked) await new Promise((r) => setTimeout(r, 1000));
       continue;
     }
     if (job.payload.version.model !== activeModel()) {
