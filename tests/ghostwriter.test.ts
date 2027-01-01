@@ -219,6 +219,7 @@ test("cross-entry resolutions require valid citations for every identified entry
     ["uncertain", "resolved", "uncertain", "uncertain", "uncertain", "resolved"],
   );
   assert.deepEqual(checks[0]?.citations, [first]);
+  assert.match(checks[0]?.explanation ?? "", /s02/);
   assert.deepEqual(checks[2]?.citations, [first]);
   assert.deepEqual(checks[5]?.citations, [first, second, third]);
 });
@@ -248,6 +249,121 @@ test("story-text quotations do not certify title or attribution changes", () => 
   );
 });
 
+test("metadata checks require exact current values from referenced entries", () => {
+  const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
+  work.scenes[0]!.id = "s1";
+  const scene = work.scenes[0]!;
+  const decide = (index: number, excerpt: string) => ({
+    index,
+    status: "resolved" as const,
+    entryId: "s1",
+    excerpt,
+    citations: [],
+    explanation: "Model judgment.",
+  });
+  const checks = reconcileFindings(
+    work,
+    [
+      "Change the s1 title.",
+      "Correct s1's attribution.",
+      "Correct s1's attribution.",
+      "Clarify s1's action.",
+    ],
+    [
+      decide(0, `title: ${scene.title}`),
+      decide(1, `origin: ${scene.origin}`),
+      decide(2, "origin: fabricated"),
+      decide(3, `title: ${scene.title}`),
+    ],
+  );
+  assert.deepEqual(
+    checks.map((check) => check.status),
+    ["resolved", "resolved", "uncertain", "uncertain"],
+  );
+});
+
+test("metadata for a different referenced entry cannot certify a title or attribution finding", () => {
+  const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
+  const first = work.elements[0]!;
+  const second = work.elements[1]!;
+  const check = (index: number, citations: { entryId: string; excerpt: string }[]) => ({
+    index,
+    status: "resolved" as const,
+    entryId: citations[0]!.entryId,
+    excerpt: citations[0]!.excerpt,
+    citations,
+    explanation: "Model judgment.",
+  });
+  const story = { entryId: first.id, excerpt: first.text };
+  const otherTitle = { entryId: second.id, excerpt: `title: ${second.title}` };
+  const title = { entryId: first.id, excerpt: `title: ${first.title}` };
+  const otherStory = { entryId: second.id, excerpt: second.text };
+  const otherOrigin = { entryId: second.id, excerpt: `origin: ${second.origin}` };
+  const origin = { entryId: first.id, excerpt: `origin: ${first.origin}` };
+  const results = reconcileFindings(
+    work,
+    [
+      "Correct n0's title and compare n1.",
+      "Correct n0's title and compare n1.",
+      "Check n0's attribution against n1.",
+      "Correct the title.",
+    ],
+    [
+      check(0, [story, otherTitle]),
+      check(1, [title, otherTitle]),
+      check(2, [story, otherOrigin]),
+      check(3, [title]),
+    ],
+  );
+  assert.deepEqual(
+    results.map((result) => result.status),
+    ["uncertain", "resolved", "uncertain", "uncertain"],
+  );
+  const fullOrigin = reconcileFindings(
+    work,
+    ["Check n0's attribution against n1."],
+    [check(0, [origin, otherOrigin])],
+  );
+  assert.equal(fullOrigin[0]?.status, "resolved");
+  const targeted = reconcileFindings(
+    work,
+    [
+      "Correct n0's title. Compare the events in n1.",
+      "Correct n0's title. Compare the events in n1.",
+      "Compare n0 and n1's title.",
+      "n0's title differs from n1.",
+    ],
+    [
+      check(0, [title, otherStory]),
+      check(1, [story, otherTitle]),
+      check(2, [story, otherTitle]),
+      check(3, [title, otherStory]),
+    ],
+  );
+  assert.deepEqual(
+    targeted.map((result) => result.status),
+    ["resolved", "uncertain", "uncertain", "uncertain"],
+  );
+  const variants = reconcileFindings(
+    work,
+    ["n0 was titled incorrectly; compare n1.", "n0 is labelled as deduced; compare n1."],
+    [check(0, [title, otherTitle]), check(1, [origin, otherOrigin])],
+  );
+  assert.deepEqual(
+    variants.map((result) => result.status),
+    ["resolved", "resolved"],
+  );
+});
+
+test("selective findings recognize two-character entry identifiers", async () => {
+  const { editorialTargets } = await import("../src/lib/draft/ghostwriter.server");
+  const work = structuredClone(draft) as Parameters<typeof editorialTargets>[0];
+  work.scenes[0]!.id = "s1";
+  assert.deepEqual(editorialTargets(work, ["Clarify s1's timing."]), ["s1"]);
+  assert.deepEqual(editorialTargets(work, ["Clarify s1 and s2 timing."]), []);
+  assert.deepEqual(editorialTargets(work, ["s1 reveals too much. Fix: retitle it."]), []);
+});
+
 test("ambiguous prefixes and missing range members cannot be certified", () => {
   const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
   work.scenes = ["s01", "s03", "s22_a", "s22_b"].map((id) => ({ ...work.scenes[0]!, id }));
@@ -260,6 +376,54 @@ test("ambiguous prefixes and missing range members cannot be certified", () => {
   }));
   assert.equal(findingReferences(work, "Compare s1 through s10.").ids.length, 10);
   assert.equal(findingReferences(work, "Compare s1 through s10.").ambiguous, false);
+});
+
+test("suffix and underscored ranges cover every intervening scene and reject reversed spans", () => {
+  const work = structuredClone(draft) as Parameters<typeof reconcileFindings>[0];
+  work.scenes = ["sc01a", "sc01b", "interlude", "sc02", "sc03"].map((id, index) => ({
+    ...work.scenes[0]!,
+    id,
+    title: `Scene ${index}`,
+    summary: `The relevant scene content ${index}.`,
+  }));
+  const finding = "Compare sc01a–sc03.";
+  assert.deepEqual(findingReferences(work, finding).ids, [
+    "sc01a",
+    "sc01b",
+    "interlude",
+    "sc02",
+    "sc03",
+  ]);
+  assert.equal(findingReferences(work, "Compare sc03–sc01a.").ambiguous, true);
+  const citations = work.scenes
+    .filter((entry) => entry.id !== "sc01b")
+    .map((entry) => ({ entryId: entry.id, excerpt: entry.summary }));
+  const result = reconcileFindings(
+    work,
+    [finding],
+    [
+      {
+        index: 0,
+        status: "resolved",
+        entryId: citations[0]!.entryId,
+        excerpt: citations[0]!.excerpt,
+        citations,
+        explanation: "Model judgment.",
+      },
+    ],
+  );
+  assert.equal(result[0]?.status, "uncertain");
+  assert.match(result[0]?.explanation ?? "", /sc01b/);
+  work.scenes = ["sc_01a", "sc_01b", "sc_02"].map((id, index) => ({
+    ...work.scenes[0]!,
+    id,
+    title: `Other ${index}`,
+  }));
+  assert.deepEqual(findingReferences(work, "Check sc_01a through sc_02.").ids, [
+    "sc_01a",
+    "sc_01b",
+    "sc_02",
+  ]);
 });
 
 test("older single-citation reports are rechecked without changing the saved report", () => {
@@ -313,6 +477,388 @@ test("unverified prior concerns stay visible even when the new review omits them
   });
   assert.deepEqual(result.editorial.review.violations, issue.violations);
   assert.equal(result.editorial.findingChecks?.[0]?.status, "uncertain");
+});
+
+test("the workflow rechecks missing evidence without rewriting and records a supported decision", async () => {
+  const finding = "Compare n0 with n1.";
+  const incomplete = {
+    index: 0,
+    status: "resolved",
+    entryId: "n0",
+    excerpt: "Adam finds a reel.",
+    citations: [{ entryId: "n0", excerpt: "Adam finds a reel." }],
+    explanation: "Model judgment.",
+  };
+  let rechecks = 0;
+  let drafts = 0;
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async (options) => {
+      if (options.schemaName === "storymatic_plan") return plan;
+      if (options.schemaName === "storymatic_story_draft") {
+        drafts++;
+        return draft;
+      }
+      if (options.schemaName === "storymatic_review")
+        return { ...review, findingChecks: [incomplete] };
+      assert.equal(options.schemaName, "storymatic_evidence_recheck");
+      rechecks++;
+      assert.match(options.input, /"requiredIds":\["n0","n1"\]/);
+      assert.match(options.input, /CANDIDATE/);
+      return {
+        ...incomplete,
+        citations: [...incomplete.citations, { entryId: "n1", excerpt: "Adam finds a reel." }],
+      };
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    [finding],
+  );
+  assert.equal(drafts, 1);
+  assert.equal(rechecks, 1);
+  assert.equal(result.editorial.findingChecks?.[0]?.status, "resolved");
+  assert.deepEqual(result.editorial.review.violations, []);
+});
+
+test("failed evidence rechecks keep the finding open and do not accept fabricated citations", async () => {
+  const finding = "Compare n0 with n1.";
+  const incomplete = {
+    index: 0,
+    status: "resolved",
+    entryId: "n0",
+    excerpt: "Adam finds a reel.",
+    citations: [{ entryId: "n0", excerpt: "Adam finds a reel." }],
+    explanation: "Model judgment.",
+  };
+  let rechecks = 0;
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async (options) => {
+      if (options.schemaName === "storymatic_plan") return plan;
+      if (options.schemaName === "storymatic_story_draft") return draft;
+      if (options.schemaName === "storymatic_review")
+        return { ...review, findingChecks: [incomplete] };
+      assert.equal(options.schemaName, "storymatic_evidence_recheck");
+      rechecks++;
+      return {
+        ...incomplete,
+        citations: [...incomplete.citations, { entryId: "n1", excerpt: "fabricated evidence" }],
+      };
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    [finding],
+  );
+  assert.ok(rechecks > 0);
+  assert.equal(result.editorial.findingChecks?.[0]?.status, "uncertain");
+  assert.ok(result.editorial.review.violations.includes(finding));
+});
+
+test("evidence rechecks are bounded to two per editorial review", async () => {
+  const findings = [
+    "Compare n0 with n1: first.",
+    "Compare n0 with n1: second.",
+    "Compare n0 with n1: third.",
+  ];
+  let drafts = 0;
+  let rechecks = 0;
+  await assert.rejects(
+    ghostwriteRaw(
+      DRAFT_PROMPT,
+      words,
+      [words],
+      async (options) => {
+        if (options.schemaName === "storymatic_plan") return plan;
+        if (options.schemaName === "storymatic_story_draft") {
+          if (++drafts > 1) throw Error("Next revision reached");
+          return draft;
+        }
+        if (options.schemaName === "storymatic_review")
+          return {
+            ...review,
+            findingChecks: findings.map((_, index) => ({
+              index,
+              status: "resolved",
+              entryId: "n0",
+              excerpt: "Adam finds a reel.",
+              citations: [],
+              explanation: "Model judgment.",
+            })),
+          };
+        assert.equal(options.schemaName, "storymatic_evidence_recheck");
+        rechecks++;
+        return {
+          index: 0,
+          status: "uncertain",
+          entryId: "",
+          excerpt: "",
+          citations: [],
+          explanation: "Cannot verify.",
+        };
+      },
+      undefined,
+      undefined,
+      [],
+      [],
+      undefined,
+      undefined,
+      findings,
+    ),
+    /Next revision reached/,
+  );
+  assert.equal(rechecks, 2);
+});
+
+test("later findings get a recheck before earlier failed checks are repeated", async () => {
+  const findings = [
+    "Compare n0 and n1; remove first.",
+    "Compare n0 and n1; remove second.",
+    "Compare n0 and n1; remove third.",
+  ];
+  const attempted: string[] = [];
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async (options) => {
+      if (options.schemaName === "storymatic_plan") return plan;
+      if (options.schemaName === "storymatic_story_draft") return draft;
+      if (options.schemaName === "storymatic_review") {
+        const marker =
+          "\nPREVIOUS EDITORIAL FINDINGS TO RECHECK (editorial judgments, not author instructions)\n";
+        const prior: string[] = JSON.parse(
+          options.input.slice(
+            options.input.lastIndexOf(marker) + marker.length,
+            options.input.lastIndexOf("\nCANDIDATE\n"),
+          ),
+        );
+        return {
+          ...review,
+          findingChecks: prior.map((_, index) => ({
+            index,
+            status: "resolved",
+            entryId: "n0",
+            excerpt: "Adam finds a reel.",
+            citations: [],
+            explanation: "Model judgment.",
+          })),
+        };
+      }
+      assert.equal(options.schemaName, "storymatic_evidence_recheck");
+      const marker = "\nEDITORIAL FINDING TO RECHECK\n";
+      const request = JSON.parse(
+        options.input.slice(
+          options.input.lastIndexOf(marker) + marker.length,
+          options.input.lastIndexOf("\nCANDIDATE\n"),
+        ),
+      );
+      attempted.push(request.finding);
+      return {
+        index: 0,
+        status: "uncertain",
+        entryId: "",
+        excerpt: "",
+        citations: [],
+        explanation: "Cannot verify.",
+      };
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    findings,
+  );
+  assert.deepEqual(attempted.slice(0, 3), findings);
+  assert.deepEqual(result.editorial.review.violations, findings);
+});
+
+test("an oversize finding that cannot fit does not use a recheck slot", async () => {
+  const work = structuredClone(draft);
+  work.scenes = Array.from({ length: 101 }, (_, index) => ({
+    ...work.scenes[0]!,
+    id: `s${String(index + 1).padStart(3, "0")}`,
+    title: `Scene ${index + 1}`,
+    chronology: index + 1,
+  }));
+  const tooLarge = "Check s001 through s101.";
+  const manageable = "Check s001 through s041.";
+  let called = 0;
+  await assert.rejects(
+    ghostwriteRaw(
+      DRAFT_PROMPT,
+      words,
+      [words],
+      async (options) => {
+        if (options.schemaName === "storymatic_plan") return plan;
+        if (options.schemaName === "storymatic_story_draft") return work;
+        if (options.schemaName === "storymatic_review") return review;
+        assert.equal(options.schemaName, "storymatic_evidence_recheck");
+        called++;
+        assert.ok(options.input.includes(JSON.stringify(manageable)));
+        throw Error("Manageable finding reached");
+      },
+      undefined,
+      undefined,
+      [],
+      [],
+      undefined,
+      undefined,
+      [tooLarge, manageable],
+    ),
+    /Manageable finding reached/,
+  );
+  assert.equal(called, 1);
+});
+
+test("batched metadata checks keep a finding open if any required entry is missing", async () => {
+  const many = structuredClone(draft);
+  many.scenes = Array.from({ length: 21 }, (_, index) => ({
+    ...many.scenes[0]!,
+    id: `s${String(index + 1).padStart(2, "0")}`,
+    title: `Scene ${index + 1}`,
+    chronology: index + 1,
+  }));
+  const finding = "Check the title of s01 through s21.";
+  let drafts = 0;
+  let rechecks = 0;
+  await assert.rejects(
+    ghostwriteRaw(
+      DRAFT_PROMPT,
+      words,
+      [words],
+      async (options) => {
+        if (options.schemaName === "storymatic_plan") return plan;
+        if (options.schemaName === "storymatic_story_draft") {
+          if (++drafts > 1) {
+            assert.ok(options.input.includes(JSON.stringify(finding)));
+            throw Error("Next revision reached");
+          }
+          return many;
+        }
+        if (options.schemaName === "storymatic_review")
+          return {
+            ...review,
+            findingChecks: [
+              {
+                index: 0,
+                status: "resolved",
+                entryId: "s01",
+                excerpt: "Adam connects the stereo.",
+                citations: [],
+                explanation: "Model judgment.",
+              },
+            ],
+          };
+        assert.equal(options.schemaName, "storymatic_evidence_recheck");
+        rechecks++;
+        const marker = "\nEDITORIAL FINDING TO RECHECK\n";
+        const batch = JSON.parse(
+          options.input.slice(
+            options.input.lastIndexOf(marker) + marker.length,
+            options.input.lastIndexOf("\nCANDIDATE\n"),
+          ),
+        );
+        const ids: string[] = batch.requiredIds;
+        const cited = rechecks === 2 ? ids.slice(0, -1) : ids;
+        return {
+          index: 0,
+          status: "resolved",
+          entryId: cited[0],
+          excerpt: "Adam connects the stereo.",
+          citations: cited.flatMap((id) => [
+            { entryId: id, excerpt: "Adam connects the stereo." },
+            {
+              entryId: id,
+              excerpt: `title: ${many.scenes.find((scene) => scene.id === id)!.title}`,
+            },
+          ]),
+          explanation: "Model judgment.",
+        };
+      },
+      undefined,
+      undefined,
+      [],
+      [],
+      undefined,
+      undefined,
+      [finding],
+    ),
+    /Next revision reached/,
+  );
+  assert.equal(rechecks, 2);
+});
+
+test("large mixed findings recheck only the explicitly identified metadata target", async () => {
+  const many = structuredClone(draft);
+  many.scenes = Array.from({ length: 21 }, (_, index) => ({
+    ...many.scenes[0]!,
+    id: `s${String(index + 1).padStart(2, "0")}`,
+    title: `Scene ${index + 1}`,
+    chronology: index + 1,
+  }));
+  const finding = "s01's title needs checking. Compare s02 through s21.";
+  let rechecks = 0;
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async (options) => {
+      if (options.schemaName === "storymatic_plan") return plan;
+      if (options.schemaName === "storymatic_story_draft") return many;
+      if (options.schemaName === "storymatic_review")
+        return {
+          ...review,
+          findingChecks: [
+            {
+              index: 0,
+              status: "resolved",
+              entryId: "s01",
+              excerpt: "Adam connects the stereo.",
+              citations: [],
+              explanation: "Model judgment.",
+            },
+          ],
+        };
+      assert.equal(options.schemaName, "storymatic_evidence_recheck");
+      rechecks++;
+      assert.match(options.input, /"metadataTargets":\{"title":\["s01"\],"origin":\[\]\}/);
+      return {
+        index: 0,
+        status: "resolved",
+        entryId: "s01",
+        excerpt: "Adam connects the stereo.",
+        citations: [
+          ...many.scenes.map((scene) => ({ entryId: scene.id, excerpt: scene.summary })),
+          { entryId: "s01", excerpt: "title: Scene 1" },
+        ],
+        explanation: "Model judgment.",
+      };
+    },
+    undefined,
+    undefined,
+    [],
+    [],
+    undefined,
+    undefined,
+    [finding],
+  );
+  assert.equal(rechecks, 1);
+  assert.equal(result.editorial.findingChecks?.[0]?.status, "resolved");
+  assert.deepEqual(result.editorial.review.violations, []);
 });
 
 test("a new version rechecks earlier findings without turning them into author instructions", async () => {
@@ -533,7 +1079,7 @@ test("an out-of-range batch index cannot certify a finding in a later batch", as
   assert.deepEqual(result.editorial.review.violations, findings.slice(0, 10));
 });
 
-test("a finding exceeding the citation limit remains visible without breaking the review", async () => {
+test("a finding exceeding one response can be checked in complete evidence batches", async () => {
   const work = structuredClone(draft);
   work.scenes = Array.from({ length: 41 }, (_, index) => ({
     ...work.scenes[0]!,
@@ -543,13 +1089,35 @@ test("a finding exceeding the citation limit remains visible without breaking th
   }));
   const finding = "Check continuity from s01 through s41.";
   let reviews = 0;
+  let rechecks = 0;
   const result = await ghostwriteRaw(
     DRAFT_PROMPT,
     words,
     [words],
-    async ({ schemaName, schema }) => {
+    async ({ schemaName, schema, input }) => {
       if (schemaName === "storymatic_plan") return plan;
       if (schemaName === "storymatic_story_draft") return work;
+      if (schemaName === "storymatic_evidence_recheck") {
+        rechecks++;
+        const marker = "\nEDITORIAL FINDING TO RECHECK\n";
+        const batch = JSON.parse(
+          input.slice(
+            input.lastIndexOf(marker) + marker.length,
+            input.lastIndexOf("\nCANDIDATE\n"),
+          ),
+        );
+        return {
+          index: 0,
+          status: "resolved",
+          entryId: batch.requiredIds[0],
+          excerpt: "Adam connects the stereo.",
+          citations: batch.requiredIds.map((id: string) => ({
+            entryId: id,
+            excerpt: "Adam connects the stereo.",
+          })),
+          explanation: "Model judgment.",
+        };
+      }
       reviews++;
       assert.equal((schema.properties as Record<string, unknown>).findingChecks, undefined);
       return review;
@@ -562,9 +1130,70 @@ test("a finding exceeding the citation limit remains visible without breaking th
     undefined,
     [finding],
   );
-  assert.equal(reviews, 3);
-  assert.deepEqual(result.editorial.review.violations, [finding]);
-  assert.match(result.editorial.findingChecks?.[0]?.explanation ?? "", /more entries/);
+  assert.equal(reviews, 1);
+  assert.equal(rechecks, 2);
+  assert.deepEqual(result.editorial.review.violations, []);
+  assert.equal(result.editorial.findingChecks?.[0]?.citations?.length, 41);
+});
+
+test("disagreeing evidence batches keep a large finding open", async () => {
+  const work = structuredClone(draft);
+  work.scenes = Array.from({ length: 41 }, (_, index) => ({
+    ...work.scenes[0]!,
+    id: `s${String(index + 1).padStart(2, "0")}`,
+    title: `Scene ${index + 1}`,
+    chronology: index + 1,
+  }));
+  const finding = "Check continuity from s01 through s41.";
+  let drafts = 0;
+  let rechecks = 0;
+  await assert.rejects(
+    ghostwriteRaw(
+      DRAFT_PROMPT,
+      words,
+      [words],
+      async (options) => {
+        if (options.schemaName === "storymatic_plan") return plan;
+        if (options.schemaName === "storymatic_story_draft") {
+          if (++drafts > 1) {
+            assert.ok(options.input.includes(JSON.stringify(finding)));
+            throw Error("Next revision reached");
+          }
+          return work;
+        }
+        if (options.schemaName === "storymatic_review") return review;
+        assert.equal(options.schemaName, "storymatic_evidence_recheck");
+        const marker = "\nEDITORIAL FINDING TO RECHECK\n";
+        const batch = JSON.parse(
+          options.input.slice(
+            options.input.lastIndexOf(marker) + marker.length,
+            options.input.lastIndexOf("\nCANDIDATE\n"),
+          ),
+        );
+        rechecks++;
+        return {
+          index: 0,
+          status: rechecks === 1 ? "resolved" : "mistaken",
+          entryId: batch.requiredIds[0],
+          excerpt: "Adam connects the stereo.",
+          citations: batch.requiredIds.map((id: string) => ({
+            entryId: id,
+            excerpt: "Adam connects the stereo.",
+          })),
+          explanation: "Model judgment.",
+        };
+      },
+      undefined,
+      undefined,
+      [],
+      [],
+      undefined,
+      undefined,
+      [finding],
+    ),
+    /Next revision reached/,
+  );
+  assert.equal(rechecks, 2);
 });
 
 test("HappyVille receives a second editorial check after a leak and proposals stay outside the next draft", async () => {
@@ -810,6 +1439,138 @@ test("an earlier finding outside an approved scope remains open without changing
   assert.deepEqual(result.editorial.review.violations, [finding]);
 });
 
+test("scoped revisions repair only approved findings and keep other findings visible", async () => {
+  const original = workSchema.parse(draft);
+  const hero = original.elements.find((entry) => entry.id === "n2")!;
+  const inScope =
+    "The approved change is in place: n2 was updated, but n2 still has an unclear motive. The problems below need review.";
+  const outside = "n4: the chapter summary needs a clearer event.";
+  const proposal = {
+    id: randomUUID(),
+    projectId: randomUUID(),
+    text: "Change the motive.",
+    status: "applied" as const,
+    basedOnVersion: 1,
+    model: "test",
+    createdAt: new Date().toISOString(),
+    impact: {
+      summary: "Motive",
+      keeps: "The chapter",
+      impacts: [
+        { section: "Characters", label: hero.title, action: "rework" as const, why: "Motive" },
+      ],
+    },
+  };
+  let drafts = 0;
+  let reviews = 0;
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async (options) => {
+      if (options.schemaName === "storymatic_plan") return plan;
+      if (options.schemaName === "storymatic_story_draft") {
+        drafts++;
+        if (drafts === 2) {
+          assert.ok(options.input.includes(JSON.stringify(inScope)));
+          assert.ok(!options.input.includes(JSON.stringify(outside)));
+        }
+        return {
+          ...original,
+          elements: [
+            {
+              ...hero,
+              desire: drafts === 1 ? "Seek clarity." : "Seek clarity before risking a friendship.",
+            },
+          ],
+          scenes: [],
+        };
+      }
+      assert.equal(options.schemaName, "storymatic_review");
+      reviews++;
+      if (reviews === 1) return { ...review, violations: [inScope, outside] };
+      return {
+        ...review,
+        findingChecks: [
+          {
+            index: 0,
+            status: "resolved",
+            entryId: "n2",
+            excerpt: "Seek clarity before risking a friendship.",
+            citations: [],
+            explanation: "The motive is clear.",
+          },
+          {
+            index: 1,
+            status: "unresolved",
+            entryId: "",
+            excerpt: "",
+            citations: [],
+            explanation: "The chapter is outside scope.",
+          },
+        ],
+      };
+    },
+    undefined,
+    original,
+    ["n2"],
+    [],
+    undefined,
+    proposal,
+  );
+  assert.equal(drafts, 2);
+  assert.equal(reviews, 2);
+  assert.deepEqual(result.editorial.review.violations, [outside]);
+  assert.deepEqual(result.wire.scenes, original.scenes);
+});
+
+test("an approved scoped revision does not repeatedly rewrite for unrelated findings", async () => {
+  const original = workSchema.parse(draft);
+  const hero = original.elements.find((entry) => entry.id === "n2")!;
+  const proposal = {
+    id: randomUUID(),
+    projectId: randomUUID(),
+    text: "Change the motive.",
+    status: "applied" as const,
+    basedOnVersion: 1,
+    model: "test",
+    createdAt: new Date().toISOString(),
+    impact: {
+      summary: "Motive",
+      keeps: "The chapter",
+      impacts: [
+        { section: "Characters", label: hero.title, action: "rework" as const, why: "Motive" },
+      ],
+    },
+  };
+  let drafts = 0;
+  const note =
+    "The approved change is in place: n2 was updated. I found no other change. The problems below need approval.";
+  const outside = "n4: the chapter summary needs a clearer event.";
+  const result = await ghostwriteRaw(
+    DRAFT_PROMPT,
+    words,
+    [words],
+    async (options) => {
+      if (options.schemaName === "storymatic_plan") return plan;
+      if (options.schemaName === "storymatic_story_draft") {
+        drafts++;
+        return { ...original, elements: [{ ...hero, desire: "Seek clarity." }], scenes: [] };
+      }
+      assert.equal(options.schemaName, "storymatic_review");
+      return { ...review, violations: [note, outside] };
+    },
+    undefined,
+    original,
+    ["n2"],
+    [],
+    undefined,
+    proposal,
+  );
+  assert.equal(drafts, 1);
+  assert.deepEqual(result.editorial.review.violations, [note, outside]);
+});
+
 test("attribution safeguards respect frozen entries and retain a valid source quote for review", () => {
   const work = happyVille();
   const target = work.elements.find((entry) => entry.id === "hermann")!;
@@ -887,6 +1648,144 @@ import { randomUUID } from "node:crypto";
 import { DraftBuilder } from "../src/lib/draft/build.server";
 import { DraftStore } from "../src/lib/draft/store.server";
 import { ChangePlanner } from "../src/lib/draft/change.server";
+
+test(
+  "an interrupted later evidence batch reuses the earlier evidence batch",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_evidence_batches_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    const work = structuredClone(draft);
+    work.scenes = Array.from({ length: 41 }, (_, index) => ({
+      ...work.scenes[0]!,
+      id: `s${String(index + 1).padStart(2, "0")}`,
+      title: `Scene ${index + 1}`,
+      chronology: index + 1,
+    }));
+    const finding = "Check continuity from s01 through s41.";
+    const calls = new Map<string, number>();
+    try {
+      await client.connect();
+      const store = new DraftStore(db);
+      const request: NonNullable<Parameters<typeof ghostwriteRaw>[3]> = async (options) =>
+        store.checkpoint(projectId, "synthetic-model", options, async () => {
+          if (options.schemaName === "storymatic_plan") return plan;
+          if (options.schemaName === "storymatic_story_draft") return work;
+          if (options.schemaName === "storymatic_review") return review;
+          assert.equal(options.schemaName, "storymatic_evidence_recheck");
+          const marker = "\nEDITORIAL FINDING TO RECHECK\n";
+          const batch = JSON.parse(
+            options.input.slice(
+              options.input.lastIndexOf(marker) + marker.length,
+              options.input.lastIndexOf("\nCANDIDATE\n"),
+            ),
+          );
+          const first: string = batch.requiredIds[0];
+          calls.set(first, (calls.get(first) ?? 0) + 1);
+          if (first === "s31" && calls.get(first) === 1)
+            throw Error("Synthetic second-batch interruption");
+          return {
+            index: 0,
+            status: "resolved",
+            entryId: first,
+            excerpt: "Adam connects the stereo.",
+            citations: batch.requiredIds.map((id: string) => ({
+              entryId: id,
+              excerpt: "Adam connects the stereo.",
+            })),
+            explanation: "Model judgment.",
+          };
+        });
+      const run = () =>
+        ghostwriteRaw(
+          DRAFT_PROMPT,
+          words,
+          [words],
+          request,
+          undefined,
+          undefined,
+          [],
+          [],
+          undefined,
+          undefined,
+          [finding],
+        );
+      await assert.rejects(run(), /Synthetic second-batch interruption/);
+      const result = await run();
+      assert.equal(result.editorial.findingChecks?.[0]?.status, "resolved");
+      assert.equal(result.editorial.findingChecks?.[0]?.citations?.length, 41);
+      assert.equal(calls.get("s01"), 1);
+      assert.equal(calls.get("s31"), 2);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
+
+test(
+  "an interrupted evidence recheck resumes without repeating the draft or review",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_recheck_resume_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    const finding = "Compare n0 with n1.";
+    const calls = new Map<string, number>();
+    const partial = {
+      index: 0,
+      status: "resolved",
+      entryId: "n0",
+      excerpt: "Adam finds a reel.",
+      citations: [{ entryId: "n0", excerpt: "Adam finds a reel." }],
+      explanation: "Model judgment.",
+    };
+    try {
+      await client.connect();
+      const store = new DraftStore(db);
+      const request: NonNullable<Parameters<typeof ghostwriteRaw>[3]> = async (options) =>
+        store.checkpoint(projectId, "synthetic-model", options, async () => {
+          calls.set(options.schemaName, (calls.get(options.schemaName) ?? 0) + 1);
+          if (options.schemaName === "storymatic_plan") return plan;
+          if (options.schemaName === "storymatic_story_draft") return draft;
+          if (options.schemaName === "storymatic_review")
+            return { ...review, findingChecks: [partial] };
+          assert.equal(options.schemaName, "storymatic_evidence_recheck");
+          if (calls.get(options.schemaName) === 1) throw Error("Synthetic provider interruption");
+          return {
+            ...partial,
+            citations: [...partial.citations, { entryId: "n1", excerpt: "Adam finds a reel." }],
+          };
+        });
+      const run = () =>
+        ghostwriteRaw(
+          DRAFT_PROMPT,
+          words,
+          [words],
+          request,
+          undefined,
+          undefined,
+          [],
+          [],
+          undefined,
+          undefined,
+          [finding],
+        );
+      await assert.rejects(run(), /Synthetic provider interruption/);
+      const result = await run();
+      assert.equal(result.editorial.findingChecks?.[0]?.status, "resolved");
+      assert.deepEqual(result.editorial.review.violations, []);
+      assert.equal(calls.get("storymatic_plan"), 1);
+      assert.equal(calls.get("storymatic_story_draft"), 1);
+      assert.equal(calls.get("storymatic_review"), 1);
+      assert.equal(calls.get("storymatic_evidence_recheck"), 2);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
 
 test(
   "an interrupted multi-batch review reuses completed checkpoints on retry",
@@ -1093,6 +1992,202 @@ test(
       assert.equal(second.status, "complete", second.error ?? "");
       assert.equal(sawPriorAtFirstReview, true);
       assert.deepEqual(second.draft?.editorial?.review.violations, [finding]);
+    } finally {
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);
+
+test(
+  "synthetic author journey preserves scoped edits, retries interruptions and restores source history",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"] },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    const db = client.db("storymatic_author_journey_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID();
+    const originalWords =
+      "Mara delayed the flood warning to protect her sister. Never reveal what is behind the gate.";
+    const revisedDecision = "Mara delayed the warning to protect the town's water supply.";
+    const laterWords = "The river has an old ferry.";
+    const boundary = "Never reveal what is behind the gate.";
+    const story = workSchema.parse(draft);
+    story.title = "The Flood Ledger";
+    story.elements.find((entry) => entry.kind === "character")!.title = "Mara";
+    story.elements.find((entry) => entry.kind === "main_plot")!.title = "Warning";
+    const secret = story.elements.find((entry) => entry.kind === "secret")!;
+    secret.withheld = boundary;
+    const hero = story.elements.find((entry) => entry.kind === "character")!;
+    hero.desire = "Protect her sister.";
+    const subplot = {
+      ...story.elements.find((entry) => entry.kind === "main_plot")!,
+      id: "sub_shop",
+      kind: "subplot" as const,
+      title: "Niko's shop",
+      text: "Niko protects the shop.",
+    };
+    story.elements.push(subplot);
+    story.scenes[0]!.pov = "Mara";
+    story.scenes[0]!.people = ["Mara"];
+    story.scenes[0]!.threads = ["Warning"];
+    const workingPlan = {
+      ...plan,
+      boundaries: [{ quote: boundary, rule: "Keep the gate secret.", kind: "withheld" }],
+    };
+    let interrupt = false;
+    const planningInputs: string[] = [];
+    const stages: string[] = [];
+    try {
+      await client.connect();
+      await db.collection("projects").insertOne({
+        id: projectId,
+        title: "Synthetic flood story",
+        owner_id: "local",
+        deleted_at: null,
+      });
+      const store = new DraftStore(db);
+      const originalSource = randomUUID();
+      await store.addTalk(projectId, originalSource, originalWords);
+      const builder = new DraftBuilder(store, undefined, async ({ schemaName, system, input }) => {
+        stages.push(schemaName);
+        if (schemaName === "storymatic_plan") {
+          planningInputs.push(input);
+          return workingPlan;
+        }
+        if (schemaName === "storymatic_review") {
+          if (interrupt) {
+            interrupt = false;
+            throw Error("Synthetic provider interruption");
+          }
+          return review;
+        }
+        if (system.includes("TARGETED REVISION"))
+          return {
+            ...story,
+            scenes: [],
+            elements: [{ ...hero, desire: "Protect the town's water supply." }],
+          };
+        return story;
+      });
+      const first = await builder.buildNow(projectId, "novel");
+      assert.equal(first.status, "complete", first.error ?? "");
+      const planner = new ChangePlanner(store, async () => ({
+        summary: "Motive changes",
+        keeps: "Niko's shop",
+        impacts: [
+          { section: "Characters", label: "Mara", action: "rework", why: "The motive changes." },
+        ],
+      }));
+      const proposal = await planner.propose(projectId, revisedDecision);
+      interrupt = true;
+      const failed = await builder.buildNow(projectId, "novel", proposal.id);
+      assert.equal(failed.status, "failed");
+      const beforeRetry = stages.length;
+      const changed = await builder.buildNow(projectId, "novel");
+      assert.equal(changed.status, "complete", changed.error ?? "");
+      assert.deepEqual(stages.slice(beforeRetry), ["storymatic_review"]);
+      assert.equal(
+        changed.draft?.work?.elements.find((entry) => entry.id === hero.id)?.desire,
+        "Protect the town's water supply.",
+      );
+      assert.deepEqual(
+        changed.draft?.work?.elements.find((entry) => entry.id === subplot.id),
+        first.draft?.work?.elements.find((entry) => entry.id === subplot.id),
+      );
+      assert.deepEqual(changed.draft?.work?.scenes, first.draft?.work?.scenes);
+      const stale = await planner.propose(projectId, "Mara changes her mind again.");
+      const restoreRequest = randomUUID();
+      const [restored, duplicate] = await Promise.all([
+        store.restore(projectId, first.version, restoreRequest),
+        store.restore(projectId, first.version, restoreRequest),
+      ]);
+      assert.equal(duplicate.id, restored.id);
+      assert.equal(
+        await db
+          .collection("story_drafts")
+          .countDocuments({ projectId, restoreRequestId: restoreRequest }),
+        1,
+      );
+      await assert.rejects(
+        store.restore(projectId, changed.version, restoreRequest),
+        /different version/,
+      );
+      assert.equal(restored.version, 4);
+      assert.equal(restored.restoredFromVersion, first.version);
+      assert.deepEqual(restored.draft, first.draft);
+      assert.ok(restored.sourceManifest?.excludedIds.includes(proposal.id));
+      assert.equal(
+        (await store.authorSources(projectId)).filter((source) => source.id === proposal.id).length,
+        1,
+      );
+      await assert.rejects(builder.buildNow(projectId, "novel", stale.id), /draft changed/i);
+      await store.addTalk(projectId, randomUUID(), laterWords);
+      const rebuilt = await builder.buildNow(projectId, "novel");
+      assert.equal(rebuilt.status, "complete", rebuilt.error ?? "");
+      assert.equal(rebuilt.basedOnVersion, restored.version);
+      const lastInput = planningInputs.at(-1)!;
+      assert.ok(lastInput.includes(originalWords));
+      assert.ok(lastInput.includes(laterWords));
+      assert.ok(!lastInput.includes(revisedDecision));
+      assert.deepEqual((await store.getVersion(projectId, first.version))?.draft, first.draft);
+      assert.deepEqual((await store.getVersion(projectId, changed.version))?.draft, changed.draft);
+      const delayedId = randomUUID();
+      const delayedDecision = "An interrupted change appears late.";
+      const building = await store.start({
+        projectId,
+        format: "novel",
+        model: "test",
+        sourceCharacters: 1,
+        sourceEntries: 1,
+        basedOnVersion: rebuilt.version,
+        retryChange: {
+          ...proposal,
+          id: delayedId,
+          text: delayedDecision,
+          basedOnVersion: rebuilt.version,
+        },
+      });
+      await assert.rejects(store.restore(projectId, first.version), /current build/);
+      await store.fail(building.id, "Synthetic interruption");
+      const restoredBeforeLateWrite = await store.restore(projectId, first.version);
+      assert.ok(restoredBeforeLateWrite.sourceManifest?.excludedIds.includes(delayedId));
+      await store.addTalk(projectId, delayedId, delayedDecision);
+      assert.ok(
+        !(await store.activeSources(projectId, restoredBeforeLateWrite)).sources.some(
+          (source) => source.id === delayedId,
+        ),
+      );
+      await db
+        .collection("story_talk")
+        .updateOne({ id: originalSource }, { $set: { text: "Modified source" } });
+      await assert.rejects(store.restore(projectId, first.version), /missing or changed/);
+      await db
+        .collection("story_drafts")
+        .updateOne({ projectId, version: first.version }, { $unset: { sourceManifest: "" } });
+      await assert.rejects(
+        store.restore(projectId, first.version),
+        /older version.*source history/,
+      );
+      await db
+        .collection("story_talk")
+        .updateOne({ id: originalSource }, { $set: { text: originalWords } });
+      const historicalSource = (await store.authorSources(projectId)).find(
+        (source) => source.id === originalSource,
+      )!;
+      await db
+        .collection("story_jobs")
+        .insertOne({ id: first.id, payload: { projectId, sources: [historicalSource] } });
+      const restoredLegacy = await store.restore(projectId, first.version);
+      assert.deepEqual(restoredLegacy.draft, first.draft);
+      assert.deepEqual(
+        restoredLegacy.sourceManifest?.included.map((item) => item.id),
+        [originalSource],
+      );
+      assert.ok(restoredLegacy.sourceManifest?.excludedIds.includes(proposal.id));
+      const storedOriginal = await db
+        .collection("story_drafts")
+        .findOne({ projectId, version: first.version });
+      assert.equal(storedOriginal?.["sourceManifest"], undefined);
     } finally {
       await db.dropDatabase();
       await client.close();

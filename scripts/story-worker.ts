@@ -90,7 +90,13 @@ try {
               continue;
             }
           }
-          if (saved?.status === "discarded" || !saved) {
+          if (
+            !saved ||
+            saved.status === "discarded" ||
+            (saved.status === "applied" &&
+              JSON.stringify(saved.approved ?? []) !==
+                JSON.stringify(snapshot.change.approved ?? []))
+          ) {
             await store.fail(String(orphan["id"]), "The approved change is no longer available.");
             continue;
           }

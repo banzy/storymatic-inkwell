@@ -19,6 +19,7 @@ import {
   proposeStoryChange,
   getStoryDraftOverview,
   getStoryDraftVersion,
+  restoreStoryDraftVersion,
 } from "@/lib/draft.functions";
 import {
   BUILD_TIMEOUT_MS,
@@ -85,6 +86,7 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
   const workerMissing = building && !overview.data?.workers?.includes(latest?.model ?? "");
   const chosenFormat = format ?? latest?.format ?? "novel";
   const talk = overview.data?.talk ?? [];
+  const excludedSources = new Set(overview.data?.excludedSourceIds ?? []);
   const totalWords = talk.reduce((sum, entry) => sum + wordCount(entry.text), 0);
 
   const run = useMutation({
@@ -235,13 +237,15 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
             about {totalWords.toLocaleString()} words
           </summary>
           <p className="mt-2 text-xs text-muted-foreground">
-            Kept word for word. Every build reads all of it.
+            Kept word for word. Builds read active sources; messages excluded by a restoration stay
+            visible here.
           </p>
           <ol className="mt-4 space-y-4">
             {talk.map((entry) => (
               <li key={entry.id} className="border-l-2 border-border pl-4">
                 <p className="text-xs text-muted-foreground">
                   {new Date(entry.createdAt).toLocaleString()}
+                  {excludedSources.has(entry.id) && " · excluded after restoration"}
                 </p>
                 <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{entry.text}</p>
               </li>
@@ -848,8 +852,10 @@ function WhatChanged({
 
 /** Book: the complete draft, every element marked by origin. */
 export function StoryDraftView({ projectId }: { projectId: string }) {
+  const client = useQueryClient();
   const overview = useDraftOverview(projectId);
   const fetchVersion = useServerFn(getStoryDraftVersion);
+  const restoreVersion = useServerFn(restoreStoryDraftVersion);
   const complete = overview.data?.versions.filter((version) => version.status === "complete") ?? [];
   const [selected, setSelected] = useState<number | null>(null);
   const shown = selected ?? complete[0]?.version ?? null;
@@ -869,6 +875,26 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
   const [filter, setFilter] = useState<Origin | null>(null);
   const latest = overview.data?.versions[0];
   const now = useNow(latest?.status === "building");
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const pendingRestore = useRef<{ version: number; requestId: string } | null>(null);
+  const restore = useMutation({
+    mutationFn: (number: number) => {
+      const request =
+        pendingRestore.current?.version === number
+          ? pendingRestore.current
+          : { version: number, requestId: crypto.randomUUID() };
+      pendingRestore.current = request;
+      return restoreVersion({ data: { projectId, ...request } });
+    },
+    onSuccess: (restored) => {
+      pendingRestore.current = null;
+      setRestoreError(null);
+      setSelected(restored.version);
+    },
+    onError: (reason) =>
+      setRestoreError(reason instanceof Error ? reason.message : "Could not restore that version."),
+    onSettled: () => void client.invalidateQueries({ queryKey: ["story-draft", projectId] }),
+  });
 
   if (overview.isLoading)
     return (
@@ -932,15 +958,42 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
             {isBuilding(latest, now) && (
               <span role="status">Version {latest!.version} is being built…</span>
             )}
+            {shown !== complete[0]?.version && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={restore.isPending || latest?.status === "building"}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Restore version ${shown} as a new version? Later decisions will be excluded from future builds, but remain in your history.`,
+                    )
+                  )
+                    restore.mutate(shown);
+                }}
+              >
+                {restore.isPending ? "Restoring…" : "Restore this version"}
+              </Button>
+            )}
           </div>
+          {restoreError && (
+            <p role="alert" className="text-sm text-destructive">
+              {restoreError}
+            </p>
+          )}
           <h1 className="font-serif text-5xl leading-tight">{draft.title}</h1>
           <p className="max-w-3xl font-serif text-xl leading-relaxed">{draft.logline}</p>
           <p className="text-xs text-muted-foreground">
             Built from {meta.sourceEntries} {meta.sourceEntries === 1 ? "part" : "parts"} of your
-            words ({meta.sourceCharacters.toLocaleString()} characters, all read) ·{" "}
+            active words ({meta.sourceCharacters.toLocaleString()} characters, all read) ·{" "}
             {draft.characters.length} characters · {draft.threads.length} plots · {sceneCount}{" "}
             scenes
-            {meta.basedOnVersion ? ` · refined from version ${meta.basedOnVersion}` : ""}
+            {meta.restoredFromVersion
+              ? ` · restored from version ${meta.restoredFromVersion}`
+              : meta.basedOnVersion
+                ? ` · refined from version ${meta.basedOnVersion}`
+                : ""}
           </p>
           <div className="max-w-md">
             <ResolutionBar draft={draft} />

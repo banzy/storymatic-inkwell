@@ -20,7 +20,7 @@ import { entries, targets, type Work } from "./work";
 import { structuralScope } from "./revision";
 import { ghostwrite } from "./ghostwriter.server";
 import type { ChangeProposal } from "./change";
-import { DraftConflict, DraftStore, type AuthorSource } from "./store.server";
+import { DraftConflict, DraftStore, sourceManifest, type AuthorSource } from "./store.server";
 
 export const DRAFT_PROMPT = `You are Storymatic, a ghostwriter. The author has a story in their head and has explained
 part of it in their own words. Your job is to turn that explanation into ONE COMPLETE first draft of the whole
@@ -226,10 +226,20 @@ export class DraftBuilder {
         change = { ...change, approved: valid };
       }
     }
-    const sources = await this.store.authorSources(projectId);
+    const previous = await this.store.latestComplete(projectId);
+    if (change && previous?.version !== change.basedOnVersion)
+      throw new DraftConflict(
+        "The approved change belongs to an older draft. Review its consequences again.",
+      );
+    const { sources, excludedIds } = await this.store.activeSources(projectId, previous);
     // The change is the author's own decision: it is read as their words and saved with them.
     if (change && change.kind !== "learned" && !sources.some((source) => source.id === change.id))
-      sources.push({ id: change.id, text: change.text, createdAt: new Date().toISOString() });
+      sources.push({
+        id: change.id,
+        text: change.text,
+        createdAt: new Date().toISOString(),
+        attribution: "author",
+      });
     const characters = sources.reduce((sum, source) => sum + source.text.length, 0);
     if (!characters)
       throw new DraftConflict("Tell Storymatic about your story first, then build the draft.");
@@ -237,17 +247,13 @@ export class DraftBuilder {
       throw new DraftConflict(
         "Everything you've said together is longer than one draft build can read yet. Your words are saved.",
       );
-    const previous = await this.store.latestComplete(projectId);
-    if (retry && previous?.version !== retry.basedOnVersion)
-      throw new DraftConflict(
-        "The approved change belongs to an older draft. Review its consequences again.",
-      );
     const version = await this.store.start({
       projectId,
       format,
       model: activeModel(),
       sourceCharacters: characters,
       sourceEntries: sources.length,
+      sourceManifest: sourceManifest(sources, excludedIds),
       basedOnVersion: previous?.version ?? null,
       ...(change ? { retryChange: change } : {}),
       ...(durable ? { queuedInput: { projectId, format, sources, previous, change } } : {}),

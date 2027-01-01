@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { importStoryProject } from "@/lib/project-archive.functions";
 import {
   createProject,
   deleteProject,
@@ -22,7 +23,10 @@ export const Route = createFileRoute("/_authenticated/studio")({
   head: () => ({
     meta: [
       { title: "Your projects — Storymatic" },
-      { name: "description", content: "Open a manuscript, start a new project, or import a draft." },
+      {
+        name: "description",
+        content: "Open a manuscript, start a new project, or import a draft.",
+      },
       { property: "og:title", content: "Your projects — Storymatic" },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -45,13 +49,18 @@ function StudioHome() {
   const openSample = useServerFn(openSampleProject);
   const remove = useServerFn(deleteProject);
   const importFn = useServerFn(importManuscript);
+  const importBackup = useServerFn(importStoryProject);
 
   const projects = useQuery({ queryKey: ["projects"], queryFn: () => fetchProjects() });
 
   const [title, setTitle] = useState("");
   const [importText, setImportText] = useState("");
   const [importTitle, setImportTitle] = useState("");
+  const [backup, setBackup] = useState<{ name: string; text: string; requestId: string } | null>(
+    null,
+  );
   const autoSample = useRef(false);
+  const backupSelection = useRef(0);
 
   const sampleMutation = useMutation({
     mutationFn: () => openSample(),
@@ -80,7 +89,9 @@ function StudioHome() {
 
   const importMutation = useMutation({
     mutationFn: async () => {
-      const created = await create({ data: { title: importTitle.trim() || "Imported manuscript" } });
+      const created = await create({
+        data: { title: importTitle.trim() || "Imported manuscript" },
+      });
       await importFn({
         data: { projectId: created.projectId, chapterTitle: "Imported", text: importText },
       });
@@ -96,6 +107,16 @@ function StudioHome() {
   const removeMutation = useMutation({
     mutationFn: (projectId: string) => remove({ data: { projectId } }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["projects"] }),
+  });
+
+  const backupMutation = useMutation({
+    mutationFn: (selected: NonNullable<typeof backup>) => importBackup({ data: selected }),
+    onSuccess: ({ projectId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
+      void navigate({ to: "/book/$projectId", params: { projectId } });
+    },
+    onError: (error) =>
+      toast.error(error instanceof Error ? error.message : "Couldn't import the backup."),
   });
 
   const readFile = async (file: File) => {
@@ -139,7 +160,7 @@ function StudioHome() {
             className="flex items-center justify-between gap-3 rounded-md border border-border bg-card px-4 py-3"
           >
             <Link
-               to="/book/$projectId"
+              to="/book/$projectId"
               params={{ projectId: project.id }}
               className="min-w-0 flex-1 rounded-sm"
             >
@@ -150,12 +171,14 @@ function StudioHome() {
                 </span>
               )}
               <span className="mt-0.5 block text-xs text-muted-foreground">
-                 Edited {new Date(project.updated_at).toLocaleDateString()}
+                Edited {new Date(project.updated_at).toLocaleDateString()}
               </span>
             </Link>
-             <Button variant="ghost" size="sm" asChild>
-               <Link to="/p/$projectId" params={{ projectId: project.id }}>Manuscript</Link>
-             </Button>
+            <Button variant="ghost" size="sm" asChild>
+              <Link to="/p/$projectId" params={{ projectId: project.id }}>
+                Manuscript
+              </Link>
+            </Button>
             <Button
               variant="ghost"
               size="icon"
@@ -171,10 +194,11 @@ function StudioHome() {
       <div className="mt-10 grid gap-6 sm:grid-cols-2">
         <section className="rounded-lg border border-border bg-card p-5">
           <h2 className="flex items-center gap-2 text-sm font-semibold">
-             <FilePlus2 className="size-4 text-primary" aria-hidden="true" /> Start a book
+            <FilePlus2 className="size-4 text-primary" aria-hidden="true" /> Start a book
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
-             Start with whatever you have: a premise, an ending, a character, or one scene. You can change the title and direction later.
+            Start with whatever you have: a premise, an ending, a character, or one scene. You can
+            change the title and direction later.
           </p>
           <form
             className="mt-4 space-y-3"
@@ -193,7 +217,7 @@ function StudioHome() {
               onChange={(e) => setTitle(e.target.value)}
             />
             <Button type="submit" disabled={createMutation.isPending || !title.trim()}>
-               Start developing
+              Start developing
             </Button>
           </form>
         </section>
@@ -203,7 +227,8 @@ function StudioHome() {
             <BookOpen className="size-4 text-primary" aria-hidden="true" /> The City of Ashes
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
-             A sample manuscript from Storymatic’s earlier writing-room model. Its curated insights are not developing-book memory.
+            A sample manuscript from Storymatic’s earlier writing-room model. Its curated insights
+            are not developing-book memory.
           </p>
           <Button
             className="mt-4"
@@ -216,13 +241,55 @@ function StudioHome() {
         </section>
 
         <section className="rounded-lg border border-border bg-card p-5 sm:col-span-2">
+          <h2 className="text-sm font-semibold">Restore a Storymatic project backup</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Import a saved backup as a separate project, including its manuscript, sources and draft
+            history.
+          </p>
+          <div className="mt-4 grid gap-3">
+            <Label htmlFor="backup-file">Choose a Storymatic backup (.json)</Label>
+            <Input
+              id="backup-file"
+              type="file"
+              accept=".json,application/json"
+              disabled={backupMutation.isPending}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                const selection = ++backupSelection.current;
+                setBackup(null);
+                if (!file) return;
+                if (file.size > 64 * 1024 * 1024) {
+                  toast.error("This backup is too large to import.");
+                  return;
+                }
+                void file
+                  .text()
+                  .then((text) => {
+                    if (selection === backupSelection.current)
+                      setBackup({ name: file.name, text, requestId: crypto.randomUUID() });
+                  })
+                  .catch(() => toast.error("Couldn't read the backup."));
+              }}
+            />
+            <Button
+              variant="outline"
+              className="justify-self-start"
+              disabled={!backup || backupMutation.isPending}
+              onClick={() => backup && backupMutation.mutate(backup)}
+            >
+              Import backup into a new project
+            </Button>
+          </div>
+        </section>
+
+        <section className="rounded-lg border border-border bg-card p-5 sm:col-span-2">
           <h2 className="flex items-center gap-2 text-sm font-semibold">
             <Import className="size-4 text-primary" aria-hidden="true" /> Import plain text or
             Markdown
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            Headings become scenes. Everything else becomes prose you can keep editing.
-             Importing does not analyse or develop the book for you.
+            Headings become scenes. Everything else becomes prose you can keep editing. Importing
+            does not analyse or develop the book for you.
           </p>
           <div className="mt-4 grid gap-3">
             <div className="grid gap-2">

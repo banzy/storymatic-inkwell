@@ -431,7 +431,16 @@ export type TalkEntry = {
   createdAt: string;
 };
 
+/** Hashes bind each version to the exact author sources it used. */
+export type SourceManifest = {
+  included: Array<{ id: string; hash: string }>;
+  excludedIds: string[];
+};
+
 export type DraftVersion = {
+  sourceManifest?: SourceManifest;
+  restoredFromVersion?: number;
+  restoreRequestId?: string;
   retryChange?: import("./change").ChangeProposal;
   stage?: string;
   stageStartedAt?: string;

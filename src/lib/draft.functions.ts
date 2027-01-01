@@ -32,6 +32,9 @@ export const getStoryDraftOverview = createServerFn({ method: "GET" })
       project: projectInfo,
       talk,
       versions,
+      excludedSourceIds:
+        versions.find((version) => version.status === "complete")?.sourceManifest?.excludedIds ??
+        [],
       workers: workers.map((w) => String(w["model"])),
     };
   });
@@ -44,6 +47,23 @@ export const getStoryDraftVersion = createServerFn({ method: "GET" })
     const { store } = await services();
     await store.project(data.projectId);
     return store.getVersion(data.projectId, data.version);
+  });
+
+/** Restore an earlier complete snapshot as a new version, retaining the original history. */
+export const restoreStoryDraftVersion = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) =>
+    project
+      .extend({ version: z.number().int().positive(), requestId: z.string().uuid() })
+      .parse(input),
+  )
+  .handler(async ({ data }) => {
+    const { store } = await services();
+    const { draft: _body, ...version } = await store.restore(
+      data.projectId,
+      data.version,
+      data.requestId,
+    );
+    return version;
   });
 
 export const addStoryTalk = createServerFn({ method: "POST" })

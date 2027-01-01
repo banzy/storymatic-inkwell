@@ -257,3 +257,67 @@ test(
     }
   },
 );
+
+test(
+  "orphan recovery refuses a different already-approved selection",
+  { skip: !process.env["STORYMATIC_TEST_MONGODB_URI"], timeout: 30000 },
+  async () => {
+    const client = new MongoClient(process.env["STORYMATIC_TEST_MONGODB_URI"]!);
+    await client.connect();
+    const db = client.db("storymatic_approval_gap_" + randomUUID().replaceAll("-", ""));
+    const projectId = randomUUID(),
+      versionId = randomUUID(),
+      changeId = randomUUID();
+    let worker: ChildProcess | undefined;
+    try {
+      await db
+        .collection("projects")
+        .insertOne({ id: projectId, title: "Synthetic", owner_id: "local", deleted_at: null });
+      await db
+        .collection("story_changes")
+        .insertOne({ id: changeId, projectId, status: "applied", approved: [1], kind: "learned" });
+      await db
+        .collection("story_drafts")
+        .insertOne({
+          id: versionId,
+          projectId,
+          status: "building",
+          createdAt: new Date(0).toISOString(),
+          queuedInput: {
+            projectId,
+            format: "novel",
+            sources: [],
+            previous: null,
+            change: { id: changeId, kind: "learned", approved: [0] },
+          },
+        });
+      worker = spawn(process.execPath, ["--import", "tsx", "scripts/story-worker.ts"], {
+        cwd: process.cwd(),
+        env: {
+          PATH: process.env["PATH"],
+          MONGODB_URI: process.env["STORYMATIC_TEST_MONGODB_URI"],
+          MONGODB_DB: db.databaseName,
+          ANTHROPIC_API_KEY: "synthetic-test-key",
+          ANTHROPIC_MODEL: "claude-haiku-5-5",
+        },
+        stdio: "ignore",
+      });
+      await waitFor(
+        async () =>
+          (await db.collection("story_drafts").findOne({ id: versionId }))?.["status"] === "failed",
+      );
+      assert.equal(await db.collection("story_jobs").countDocuments({ id: versionId }), 0);
+      assert.deepEqual(
+        (await db.collection("story_changes").findOne({ id: changeId }))?.["approved"],
+        [1],
+      );
+    } finally {
+      if (worker?.exitCode === null) {
+        worker.kill("SIGKILL");
+        await new Promise<void>((r) => worker!.once("exit", () => r()));
+      }
+      await db.dropDatabase();
+      await client.close();
+    }
+  },
+);

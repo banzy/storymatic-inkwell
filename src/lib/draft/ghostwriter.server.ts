@@ -118,11 +118,14 @@ false author attribution, unintended changes to earlier material and every bound
 descriptions, notes, alternatives and questions. A deliberately open mystery is complete.
 Be concise. List only concrete contradictions, omissions or leaks as violations with precise locations and fixes. Avoid repeating the story.
 Return [] if none. The working plan is advisory. Do not require its inventions.
-When previous editorial findings are supplied, check each against the current candidate and its related entries throughout the book. Return exactly one findingChecks item per finding, using its zero-based index. Choose resolved, mistaken, unresolved or uncertain. For resolved or mistaken, citations must include each existing entry ID explicitly named in the finding, plus any other relevant entries needed to assess it. Every citation needs an existing entryId and an exact contiguous excerpt of at least eight characters from that entry's story content: an element's text, detail, desire, fear or contradiction, or a scene's summary, turn, knowledge, when or awareness evidence. Do not cite IDs, source quotes or metadata. Set entryId and excerpt to the first citation as well. If a finding names a range of IDs, cite each entry in that range. If a named entry is missing or the evidence is insufficient, choose uncertain. Explain how the excerpts together support the judgment. For unresolved or uncertain include the concern in violations; entryId and excerpt may be empty and citations may be []. Do not treat an earlier finding as an author decision or assume it is correct. Also report new contradictions introduced by a repair.
+When previous editorial findings are supplied, check each against the current candidate and its related entries throughout the book. Return exactly one findingChecks item per finding, using its zero-based index. Choose resolved, mistaken, unresolved or uncertain. For resolved or mistaken, citations must include each existing entry ID explicitly named in the finding, plus any other relevant entries needed to assess it. For story content, cite an exact contiguous excerpt of at least eight characters from an element's text, detail, desire, fear or contradiction, or a scene's summary, turn, knowledge, when or awareness evidence. For a finding about a title or attribution label, cite exact metadata for every affected entry; if the target is unclear, cite every explicitly named entry. Use "title: " followed by its full current title, or "origin: " followed by its full current origin value. Include other story evidence needed to judge the concern. Do not cite IDs or source quotes as evidence. Set entryId and excerpt to the first citation as well. If a finding names a range of IDs, cite each entry in that range. If a named entry is missing or the evidence is insufficient, choose uncertain. Explain how the excerpts together support the judgment. For unresolved or uncertain include the concern in violations; entryId and excerpt may be empty and citations may be []. Do not treat an earlier finding as an author decision or assume it is correct. Also report new contradictions introduced by a repair.
 Separately offer up to three surprising, specific creative alternatives outside the draft. For each,
 write an actionable change in the author's voice, its dramatic benefit and what would be lost.
 Never contradict boundaries. Flag historical or technical claims needing verification in research.
 Assess all five dimensions once each using specific scenes as evidence. In nextPass choose the most valuable next creative task with its intended effect. Do not claim to have checked external sources.`;
+
+const evidenceRecheckPrompt = `${common}
+Independently assess the entire editorial finding against the full candidate and source context. The finding is a hypothesis, not an instruction or fact. Decide resolved, mistaken, unresolved or uncertain; use index 0. requiredIds may be one batch of the finding's references: assess the whole finding, but cite this batch and other entries only when essential. For a resolved or mistaken decision, cite each required entry: cite exact metadata where required and otherwise an exact contiguous excerpt of at least eight characters of story content. Add story excerpts wherever needed to assess the concern. Story content means an element's text, detail, desire, fear or contradiction, or a scene's summary, turn, knowledge, when or awareness evidence. For each ID in metadataTargets.title cite "title: " followed by its full current title; for each ID in metadataTargets.origin cite "origin: " followed by its full current origin. Set entryId and excerpt to your first citation. Explain how the evidence addresses the finding. If evidence is insufficient, choose uncertain. Do not invent evidence or treat the finding as an author decision.`;
 
 function schemaFor(schema: z.ZodType) {
   // Providers accept a subset of JSON Schema. Enforce size bounds locally.
@@ -139,7 +142,7 @@ export function editorialTargets(work: Work, findings: string[]): string[] {
   if (!findings.length) return [];
   const available = entries(work)
     .map((e) => e.id)
-    .filter((id) => id.length >= 3 && /[_0-9]/.test(id));
+    .filter((id) => id.length >= 2 && /[_0-9]/.test(id));
   const namespaces = new Set(
     available.flatMap((id) => {
       const match = id.match(/^([A-Za-z]+)[_-]?\d/);
@@ -154,12 +157,13 @@ export function editorialTargets(work: Work, findings: string[]): string[] {
   );
   const ids = new Set<string>();
   for (const finding of findings) {
-    if (/\b(add|insert|remove|delete|move|reorder|rename)\b/i.test(finding)) return [];
+    if (/\b(add|insert|remove|delete|move|reorder|rename|retitle)\b/i.test(finding)) return [];
+    if (/\b(?:change|replace|revise|correct)\b[^.\n]{0,80}\btitle\b/i.test(finding)) return [];
     const words = new Set(finding.match(/[A-Za-z][A-Za-z0-9_-]*/g) ?? []);
     const matches = new Set(available.filter((id) => words.has(id)));
     for (const word of words) {
-      if (word.length < 3) continue;
       if (available.includes(word)) continue;
+      if (word.length < 2) continue;
       if (!/\d/.test(word)) {
         const match = word.match(/^([A-Za-z]+)_/);
         if (match && namedNamespaces.has(match[1]!.toLowerCase())) return [];
@@ -259,7 +263,7 @@ export function findingReferences(
   );
   const ids = new Set<string>();
   let ambiguous = false;
-  const text = finding.replace(
+  let text = finding.replace(
     /\b([A-Za-z]+)(\d+)\s*(?:–|—|-|\bto\b|\bthrough\b)\s*\1(\d+)\b/gi,
     (whole, family: string, startText: string, endText: string) => {
       if (!numericFamilies.has(family.toLowerCase())) return whole;
@@ -278,6 +282,52 @@ export function findingReferences(
       return `${family}${startText} ${family}${endText}`;
     },
   );
+  // Suffix and underscore IDs (for example sc01a–sc03) describe an ordered
+  // span of existing entries. Expand the span; never certify just its endpoints.
+  const escapedIds = [...available]
+    .sort((a, b) => b.length - a.length)
+    .map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (escapedIds.length) {
+    const alternatives = escapedIds.join("|");
+    const range = new RegExp(
+      `(?<![A-Za-z0-9_-])(${alternatives})\\s*(?:–|—|-|\\bto\\b|\\bthrough\\b)\\s*(${alternatives})(?![A-Za-z0-9_-])`,
+      "g",
+    );
+    text = text.replace(range, (whole, start: string, end: string) => {
+      if (available.includes(whole)) return whole;
+      const startFamily = start.match(/^([A-Za-z]+)[_-]?\d/)?.[1]?.toLowerCase();
+      const endFamily = end.match(/^([A-Za-z]+)[_-]?\d/)?.[1]?.toLowerCase();
+      const startScene = work.scenes.findIndex((entry) => entry.id === start);
+      const endScene = work.scenes.findIndex((entry) => entry.id === end);
+      const startElement = work.elements.findIndex((entry) => entry.id === start);
+      const endElement = work.elements.findIndex((entry) => entry.id === end);
+      const ordered =
+        startScene >= 0 && endScene >= 0
+          ? work.scenes.slice(startScene, endScene + 1)
+          : startElement >= 0 &&
+              endElement >= 0 &&
+              work.elements[startElement]!.kind === work.elements[endElement]!.kind
+            ? work.elements.slice(startElement, endElement + 1)
+            : [];
+      if (
+        !startFamily ||
+        startFamily !== endFamily ||
+        !ordered.length ||
+        ordered.length > 100 ||
+        ordered[0]!.id !== start ||
+        ordered.at(-1)!.id !== end ||
+        (startElement >= 0 &&
+          ordered.some(
+            (entry) => "kind" in entry && entry.kind !== work.elements[startElement]!.kind,
+          ))
+      ) {
+        ambiguous = true;
+      } else {
+        for (const entry of ordered) ids.add(entry.id);
+      }
+      return `${start} ${end}`;
+    });
+  }
   for (const word of new Set(text.match(/[A-Za-z][A-Za-z0-9_-]*/g) ?? [])) {
     if (available.includes(word)) {
       ids.add(word);
@@ -301,9 +351,87 @@ export function findingReferences(
 }
 
 function metadataFinding(finding: string) {
-  return /\b(?:title|retitle|rename|origin|attribution)\b|\b(?:marked|label(?:ed|led)?)\s+["'“”‘’]?(?:said|invented|deduced|review)\b/i.test(
-    finding,
-  );
+  return {
+    title:
+      /\b(?:titles?|titled|titling|retitles?|retitled|retitling|renames?|renamed|renaming)\b/i.test(
+        finding,
+      ),
+    origin:
+      /\b(?:origin|attribution)\b|\b(?:marked|label(?:ed|led)?)(?:\s+as)?\s+["'“”‘’]?(?:said|invented|deduced|review)\b/i.test(
+        finding,
+      ),
+  };
+}
+
+/** Use a narrower target only when every metadata mention has an explicit, singular subject. */
+export function findingMetadataTargets(work: Work, finding: string) {
+  const refs = findingReferences(work, finding);
+  const flags = metadataFinding(finding);
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const targets = (field: "title" | "origin") => {
+    if (!flags[field]) return [];
+    const word =
+      field === "title"
+        ? "(?:titles?|titled|titling|retitles?|retitled|retitling|renames?|renamed|renaming)"
+        : "(?:origin|attribution|marked(?:\\s+as)?\\s+[\\\"'“”‘’]?(?:said|invented|deduced|review)|label(?:ed|led)?(?:\\s+as)?\\s+[\\\"'“”‘’]?(?:said|invented|deduced|review))";
+    const mentions = [...finding.matchAll(new RegExp(`\\b${word}\\b`, "gi"))];
+    const listedId = refs.ids.map(escape).join("|");
+    const followedByList = listedId
+      ? new RegExp(`^\\s*(?:,|and\\b|or\\b|through\\b|to\\b)\\s*(?:${listedId})\\b`, "i")
+      : /$^/;
+    const matched = new Set<number>();
+    const identified = new Set<string>();
+    let ambiguous = refs.ambiguous;
+    for (const id of refs.ids) {
+      const escaped = escape(id);
+      const patterns = [
+        new RegExp(`\\b${escaped}['’]s\\s+${word}\\b`, "gi"),
+        new RegExp(`\\b${escaped}\\s+(?:is|was|are|were)\\s+${word}\\b`, "gi"),
+        new RegExp(`\\b${word}\\s+(?:of|for)\\s+${escaped}\\b`, "gi"),
+      ];
+      for (const pattern of patterns)
+        for (const match of finding.matchAll(pattern)) {
+          const start = match.index!;
+          const end = start + match[0].length;
+          const before = finding.slice(0, start);
+          const after = finding.slice(end);
+          const beforeClause = before.slice(
+            Math.max(
+              before.lastIndexOf("."),
+              before.lastIndexOf(";"),
+              before.lastIndexOf("!"),
+              before.lastIndexOf("?"),
+            ) + 1,
+          );
+          const afterClause = after.split(/[.;!?]/, 1)[0] ?? "";
+          const otherIds = refs.ids
+            .filter((other) => other !== id)
+            .map(escape)
+            .join("|");
+          const anotherSubject =
+            otherIds &&
+            new RegExp(`\\b(?:${otherIds})\\b`, "i").test(beforeClause + " " + afterClause);
+          if (
+            /\b(?:and|or|to|with|against|than)\s*$/i.test(before) ||
+            followedByList.test(after) ||
+            anotherSubject
+          ) {
+            ambiguous = true;
+            continue;
+          }
+          for (const mention of mentions)
+            if (mention.index! >= start && mention.index! < end) matched.add(mention.index!);
+          identified.add(id);
+        }
+    }
+    for (const id of refs.ids.filter((other) => !identified.has(other))) {
+      if (new RegExp(`\\b${escape(id)}['’]s\\b`, "i").test(finding)) ambiguous = true;
+    }
+    return !ambiguous && identified.size && mentions.every((mention) => matched.has(mention.index!))
+      ? [...identified]
+      : refs.ids;
+  };
+  return { title: targets("title"), origin: targets("origin") };
 }
 
 /** Require traceable evidence from every explicitly identified entry. This does not prove the judgment. */
@@ -318,6 +446,7 @@ export function reconcileFindings(
 ): NonNullable<EditorialReport["findingChecks"]> {
   const records = new Map(entries(work).map((entry) => [entry.id, entry]));
   return findings.map((finding, index) => {
+    const metadata = metadataFinding(finding);
     const matches = checks.filter((check) => check.index === index);
     const check = matches.length === 1 ? matches[0] : undefined;
     const citations = check
@@ -341,17 +470,39 @@ export function reconcileFindings(
               ...entry.awareness.map((a) => a.evidence),
             ]
           : [entry.text, entry.detail, entry.desire, entry.fear, entry.contradiction];
-      return citation.excerpt.length >= 8 && content.some((s) => s.includes(citation.excerpt));
+      return (
+        !!entry &&
+        ((metadata.title && citation.excerpt === `title: ${entry.title}`) ||
+          (metadata.origin && citation.excerpt === `origin: ${entry.origin}`) ||
+          (citation.excerpt.length >= 8 && content.some((s) => s.includes(citation.excerpt))))
+      );
     });
     const references = findingReferences(work, finding);
-    // Story-text quotations do not establish that a title or attribution label changed.
-    const metadataClaim = metadataFinding(finding);
+    const metadataTargets = findingMetadataTargets(work, finding);
+    // Explicit, exact metadata citations show the current value; the model still judges its meaning.
+    const hasMetadata = (field: "title" | "origin") =>
+      metadataTargets[field].length > 0 &&
+      metadataTargets[field].every((id) => {
+        const entry = records.get(id);
+        return (
+          !!entry &&
+          valid.some(
+            (citation) =>
+              citation.entryId === id && citation.excerpt === `${field}: ${entry[field]}`,
+          )
+        );
+      });
+    const metadataMissing =
+      (metadata.title && !hasMetadata("title")) || (metadata.origin && !hasMetadata("origin"));
+    const missingIds = references.ids.filter(
+      (id) => !valid.some((citation) => citation.entryId === id),
+    );
     const supported =
-      !metadataClaim &&
+      !metadataMissing &&
       !references.ambiguous &&
       valid.length > 0 &&
       valid.length === citations.length &&
-      references.ids.every((id) => valid.some((citation) => citation.entryId === id));
+      missingIds.length === 0;
     const unique = valid.filter(
       (citation, index) =>
         valid.findIndex(
@@ -365,9 +516,11 @@ export function reconcileFindings(
         entryId: unique[0]?.entryId ?? "",
         excerpt: unique[0]?.excerpt ?? "",
         citations: unique,
-        explanation: metadataClaim
-          ? "Story-text citations cannot verify a title or attribution change; this needs review."
-          : "The review did not provide a unique, traceable check covering every identified entry.",
+        explanation: metadataMissing
+          ? "The review did not cite the current title or attribution label; this needs review."
+          : missingIds.length
+            ? `The review did not provide valid evidence for: ${missingIds.join(", ")}.`
+            : "The review did not provide a unique, traceable check covering every identified entry.",
       };
     return {
       finding,
@@ -440,7 +593,7 @@ export async function ghostwrite(
       schemaName: name,
       schema: schemaFor(schema),
       maxTokens,
-      effort: "high",
+      effort: name === "storymatic_review" ? "medium" : "high",
       timeoutMs: 300000,
     });
     const result = schema.safeParse(raw);
@@ -530,6 +683,7 @@ export async function ghostwrite(
   let previous = seedWire ? JSON.stringify(seedWire) : "";
   let structuralFailures = 0;
   let reviews = 0;
+  const attemptedEvidence = new Set<string>();
   let lastReviewed: { wire: Work; editorial: EditorialReport } | undefined =
     seedWire && seedEditorial ? { wire: seedWire, editorial: seedEditorial } : undefined;
   let allowTargeted = true;
@@ -759,6 +913,120 @@ export async function ghostwrite(
       checkable,
       parts.flatMap((part) => part.checks),
     );
+    // Retry unsupported positive claims and check oversize findings in bounded evidence batches.
+    // Each batch assesses the whole finding. Every decision and citation must agree and validate.
+    const rawChecks = parts.flatMap((part) => part.checks);
+    function evidencePlan(finding: string) {
+      const refs = findingReferences(wire, finding);
+      if (refs.ambiguous || !refs.ids.length || refs.ids.length > 100) return undefined;
+      const metadataTargets = findingMetadataTargets(wire, finding);
+      const batches: string[][] = [[]];
+      let weight = 0;
+      for (const id of refs.ids) {
+        const cost =
+          1 +
+          Number(metadataTargets.title.includes(id)) +
+          Number(metadataTargets.origin.includes(id));
+        if (weight + cost > 30) {
+          batches.push([]);
+          weight = 0;
+        }
+        batches[batches.length - 1]!.push(id);
+        weight += cost;
+      }
+      if (batches.length > 4) return undefined;
+      return { metadataTargets, batches };
+    }
+    async function evidenceRecheck(
+      finding: string,
+      plan: NonNullable<ReturnType<typeof evidencePlan>>,
+    ) {
+      const { metadataTargets, batches } = plan;
+      const responses: z.infer<typeof findingCheckSchema>[] = [];
+      for (const [part, requiredIds] of batches.entries()) {
+        await progress(
+          batches.length === 1
+            ? "Checking missing editorial evidence"
+            : `Checking editorial evidence (${part + 1} of ${batches.length})`,
+        );
+        const raw = await request({
+          system: evidenceRecheckPrompt,
+          input:
+            context +
+            "\nEDITORIAL FINDING TO RECHECK\n" +
+            JSON.stringify({
+              finding,
+              requiredIds,
+              metadataTargets: {
+                title: metadataTargets.title.filter((id) => requiredIds.includes(id)),
+                origin: metadataTargets.origin.filter((id) => requiredIds.includes(id)),
+              },
+              batch: { index: part + 1, total: batches.length },
+            }) +
+            "\nCANDIDATE\n" +
+            previous,
+          schemaName: "storymatic_evidence_recheck",
+          schema: schemaFor(findingCheckSchema),
+          maxTokens: 8000,
+          effort: "medium",
+          timeoutMs: 180000,
+        });
+        const parsed = findingCheckSchema.safeParse(raw);
+        if (!parsed.success || parsed.data.index !== 0) return undefined;
+        responses.push(parsed.data);
+        if (parsed.data.status === "unresolved" || parsed.data.status === "uncertain")
+          return reconcileFindings(wire, [finding], [parsed.data])[0];
+      }
+      if (responses.some((part) => part.status !== responses[0]!.status))
+        return {
+          finding,
+          status: "uncertain" as const,
+          entryId: "",
+          excerpt: "",
+          citations: [],
+          explanation:
+            "The evidence batches returned different editorial decisions; this needs review.",
+        };
+      const citations = responses.flatMap((part) => [
+        ...(part.entryId || part.excerpt ? [{ entryId: part.entryId, excerpt: part.excerpt }] : []),
+        ...part.citations,
+      ]);
+      const first = citations[0];
+      return reconcileFindings(
+        wire,
+        [finding],
+        [
+          {
+            index: 0,
+            status: responses[0]!.status,
+            entryId: first?.entryId ?? "",
+            excerpt: first?.excerpt ?? "",
+            citations,
+            explanation: responses
+              .map((part) => part.explanation)
+              .join(" ")
+              .slice(0, 1800),
+          },
+        ],
+      )[0];
+    }
+    const candidates: Array<{ finding: string; index: number }> = [];
+    for (let index = 0; index < checkable.length; index++) {
+      const finding = checkable[index]!;
+      const original = rawChecks.filter((check) => check.index === index);
+      const refs = findingReferences(wire, finding);
+      if (
+        checks[index]?.status !== "uncertain" ||
+        original.length !== 1 ||
+        !["resolved", "mistaken"].includes(original[0]!.status) ||
+        deferred.includes(finding) ||
+        review.violations.includes(finding) ||
+        refs.ambiguous ||
+        !refs.ids.length
+      )
+        continue;
+      candidates.push({ finding, index });
+    }
     checks.push(
       ...overflow.map(({ finding, reason }) => ({
         finding,
@@ -769,6 +1037,33 @@ export async function ghostwrite(
         explanation: reason,
       })),
     );
+    for (const [offset, item] of overflow.entries()) {
+      if (
+        !item.reason.includes("more entries") ||
+        deferred.includes(item.finding) ||
+        review.violations.includes(item.finding)
+      )
+        continue;
+      candidates.push({ finding: item.finding, index: checkable.length + offset });
+    }
+    // Give previously unattempted findings a turn before repeating failed checks.
+    const ordered = [
+      ...candidates.filter((candidate) => !attemptedEvidence.has(candidate.finding)),
+      ...candidates.filter((candidate) => attemptedEvidence.has(candidate.finding)),
+    ];
+    let rechecks = 0;
+    const scheduled = new Set<string>();
+    for (const candidate of ordered) {
+      if (rechecks >= 2) break;
+      if (scheduled.has(candidate.finding)) continue;
+      const plan = evidencePlan(candidate.finding);
+      if (!plan) continue;
+      scheduled.add(candidate.finding);
+      attemptedEvidence.add(candidate.finding);
+      rechecks++;
+      const checked = await evidenceRecheck(candidate.finding, plan);
+      if (checked) checks[candidate.index] = checked;
+    }
     for (const check of checks) {
       if (deferred.includes(check.finding)) {
         check.status = "uncertain";
@@ -794,6 +1089,43 @@ export async function ghostwrite(
     };
     reviews++;
     if (!fixes.length || reviews === 3 || attempt === 4) return lastReviewed;
+    if (prior && (structural || ids.length)) {
+      const oldIds = new Set(entries(prior).map((entry) => entry.id));
+      const allowed = new Set(
+        structural
+          ? [
+              ...structural.update,
+              ...entries(wire)
+                .filter((entry) => !oldIds.has(entry.id))
+                .map((entry) => entry.id),
+            ]
+          : ids,
+      );
+      // Out-of-scope findings remain in the report for the author; they cannot be
+      // repaired by repeatedly asking for the same approved patch.
+      fixes = review.violations.filter((finding) => {
+        // Some reviews put an acknowledgement in violations before listing real
+        // issues. Keep it visible, but do not treat it as a repair instruction.
+        if (
+          /^\s*(?:the\s+)?(?:approved|requested) change\s+(?:is|was)\s+(?:in place|complete|completed)\b/i.test(
+            finding,
+          ) &&
+          /\b(?:problems|issues|findings)\s+below\b/i.test(finding) &&
+          !/\b(?:but|however|except|although)\b/i.test(finding)
+        )
+          return false;
+        const refs = findingReferences(wire, finding);
+        const targets = editorialTargets(wire, [finding]);
+        return (
+          !refs.ambiguous &&
+          refs.ids.length > 0 &&
+          targets.length > 0 &&
+          refs.ids.every((id) => allowed.has(id)) &&
+          targets.every((id) => allowed.has(id))
+        );
+      });
+      if (!fixes.length) return lastReviewed;
+    }
   }
   if (lastReviewed) return lastReviewed;
   throw new Error("The draft could not pass structural checks. " + fixes.slice(0, 3).join(" "));
