@@ -413,6 +413,32 @@ export function ManuscriptDraft({
                 Model findings are suggestions to judge. A matching quotation does not prove a
                 concern is correct.
               </p>
+              {run.review.correctionNoteCheck &&
+                run.review.correctionNoteCheck.status !== "not_applicable" && (
+                  <div className="space-y-1 rounded border border-border p-2">
+                    <p className="font-medium">
+                      Correction-note review: {run.review.correctionNoteCheck.status}
+                    </p>
+                    <p>{run.review.correctionNoteCheck.explanation}</p>
+                    <details>
+                      <summary className="cursor-pointer">Correction notes reviewed</summary>
+                      <p className="whitespace-pre-wrap">
+                        {run.review.correctionNoteCheck.sourceNotes}
+                      </p>
+                    </details>
+                    {run.review.correctionNoteCheck.concern && (
+                      <p>{run.review.correctionNoteCheck.concern}</p>
+                    )}
+                    {run.review.correctionNoteCheck.citations.map((citation, index) => (
+                      <p key={index}>
+                        {citation.sceneId}: “{citation.excerpt}”
+                      </p>
+                    ))}
+                    <p className="text-muted-foreground">
+                      This is a model assessment; quotations do not prove its interpretation.
+                    </p>
+                  </div>
+                )}
               {!!run.review.priorChecks?.length && (
                 <details>
                   <summary className="cursor-pointer">
