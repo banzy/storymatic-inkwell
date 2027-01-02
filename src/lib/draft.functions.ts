@@ -19,12 +19,24 @@ export const getStoryDraftOverview = createServerFn({ method: "GET" })
   .inputValidator((input: unknown) => project.parse(input))
   .handler(async ({ data }) => {
     const { store } = await services();
-    const [projectInfo, talk, versions] = await Promise.all([
+    const [projectInfo, talk, versions, workers] = await Promise.all([
       store.project(data.projectId),
       store.authorSources(data.projectId),
       store.listVersions(data.projectId),
+      store.database
+        .collection("story_workers")
+        .find({ expires: { $gt: new Date() } }, { projection: { _id: 0, model: 1 } })
+        .toArray(),
     ]);
-    return { project: projectInfo, talk, versions };
+    return {
+      project: projectInfo,
+      talk,
+      versions,
+      excludedSourceIds:
+        versions.find((version) => version.status === "complete")?.sourceManifest?.excludedIds ??
+        [],
+      workers: workers.map((w) => String(w["model"])),
+    };
   });
 
 export const getStoryDraftVersion = createServerFn({ method: "GET" })
@@ -37,15 +49,36 @@ export const getStoryDraftVersion = createServerFn({ method: "GET" })
     return store.getVersion(data.projectId, data.version);
   });
 
-export const addStoryTalk = createServerFn({ method: "POST" })
+/** Restore an earlier complete snapshot as a new version, retaining the original history. */
+export const restoreStoryDraftVersion = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) =>
     project
-      .extend({ id: z.string().uuid(), text: z.string().trim().min(1).max(600_000) })
+      .extend({ version: z.number().int().positive(), requestId: z.string().uuid() })
       .parse(input),
   )
   .handler(async ({ data }) => {
     const { store } = await services();
-    return store.addTalk(data.projectId, data.id, data.text);
+    const { draft: _body, ...version } = await store.restore(
+      data.projectId,
+      data.version,
+      data.requestId,
+    );
+    return version;
+  });
+
+export const addStoryTalk = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) =>
+    project
+      .extend({
+        id: z.string().uuid(),
+        text: z.string().trim().min(1).max(600_000),
+        attribution: z.enum(["author", "mixed"]).default("author"),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data }) => {
+    const { store } = await services();
+    return store.addTalk(data.projectId, data.id, data.text, data.attribution);
   });
 
 /** Step 1 of changing the fundamental: list the consequences. Nothing is rebuilt yet. */

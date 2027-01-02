@@ -1,3 +1,5 @@
+import { WorkReading } from "./work-reading";
+import { ManuscriptDraft } from "./manuscript-draft";
 import { Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { impactLabels, type ChangeProposal } from "@/lib/draft/change";
 import { unitBrief } from "@/lib/draft/brief";
 import { diffDrafts, type DraftChange } from "@/lib/draft/diff";
+import { groupRelatedFindings, type FindingGroup } from "@/lib/draft/findings";
 import { Textarea } from "@/components/ui/textarea";
 import {
   addStoryTalk,
@@ -17,6 +20,7 @@ import {
   proposeStoryChange,
   getStoryDraftOverview,
   getStoryDraftVersion,
+  restoreStoryDraftVersion,
 } from "@/lib/draft.functions";
 import {
   BUILD_TIMEOUT_MS,
@@ -36,7 +40,9 @@ type VersionSummary = Omit<DraftVersion, "draft">;
 
 const wordCount = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 const isBuilding = (version: VersionSummary | undefined, now: number) =>
-  version?.status === "building" && now - Date.parse(version.createdAt) < BUILD_TIMEOUT_MS;
+  version?.status === "building" &&
+  now - Date.parse(version.lastOutputAt ?? version.stageStartedAt ?? version.createdAt) <
+    BUILD_TIMEOUT_MS;
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(Date.now);
@@ -70,6 +76,7 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
   const save = useServerFn(addStoryTalk);
   const build = useServerFn(buildStoryDraft);
   const [text, setText] = useState("");
+  const [mixed, setMixed] = useState(false);
   const [format, setFormat] = useState<StoryFormat | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef<{ id: string; text: string } | null>(null);
@@ -77,8 +84,10 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
   const latestComplete = overview.data?.versions.find((version) => version.status === "complete");
   const now = useNow(latest?.status === "building");
   const building = isBuilding(latest, now);
+  const workerMissing = building && !overview.data?.workers?.includes(latest?.model ?? "");
   const chosenFormat = format ?? latest?.format ?? "novel";
   const talk = overview.data?.talk ?? [];
+  const excludedSources = new Set(overview.data?.excludedSourceIds ?? []);
   const totalWords = talk.reduce((sum, entry) => sum + wordCount(entry.text), 0);
 
   const run = useMutation({
@@ -90,7 +99,7 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
             ? pending.current
             : { id: crypto.randomUUID(), text: trimmed };
         pending.current = request;
-        await save({ data: { projectId, ...request } });
+        await save({ data: { projectId, ...request, attribution: mixed ? "mixed" : "author" } });
         pending.current = null;
         setText((current) => (current.trim() === trimmed ? "" : current));
       }
@@ -118,6 +127,12 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
         </p>
       </div>
 
+      {workerMissing && (
+        <p role="status" className="rounded border border-amber-500 p-3 text-sm">
+          No active worker is reporting the model for this build. Start the StoryMatic worker with
+          the same model configuration.
+        </p>
+      )}
       <form
         className="space-y-4"
         onSubmit={(event) => {
@@ -125,6 +140,22 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
           run.mutate(true);
         }}
       >
+        <label className="block text-sm">
+          <input
+            type="checkbox"
+            checked={mixed}
+            onChange={(event) => setMixed(event.target.checked)}
+            disabled={busy}
+          />{" "}
+          This text includes other speakers or editorial suggestions
+        </label>
+        {mixed && (
+          <p className="text-sm text-muted-foreground">
+            Label speaker turns with [author | Name], [editor | Name] or [unknown | Name] on
+            separate lines. These are your explicit attributions. Unlabelled passages remain
+            unidentified.
+          </p>
+        )}
         <label htmlFor="story-talk" className="sr-only">
           Your story, in your words
         </label>
@@ -207,13 +238,15 @@ export function StoryDevelop({ projectId }: { projectId: string }) {
             about {totalWords.toLocaleString()} words
           </summary>
           <p className="mt-2 text-xs text-muted-foreground">
-            Kept word for word. Every build reads all of it.
+            Kept word for word. Builds read active sources; messages excluded by a restoration stay
+            visible here.
           </p>
           <ol className="mt-4 space-y-4">
             {talk.map((entry) => (
               <li key={entry.id} className="border-l-2 border-border pl-4">
                 <p className="text-xs text-muted-foreground">
                   {new Date(entry.createdAt).toLocaleString()}
+                  {excludedSources.has(entry.id) && " · excluded after restoration"}
                 </p>
                 <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{entry.text}</p>
               </li>
@@ -242,10 +275,18 @@ function BuildStatus({
   if (isBuilding(latest, now))
     return (
       <section role="status" className="rounded-md border border-primary/40 bg-accent/40 p-4">
-        <p className="font-medium">Building version {latest.version} of the whole story…</p>
+        <p className="font-medium">
+          {latest.stage ?? "Building the whole story"} · version {latest.version}…
+        </p>
         <p className="mt-1 text-sm text-muted-foreground">
-          {elapsed(latest.createdAt, now)} so far. A complete draft usually takes a few minutes. You
-          can leave this page; it keeps building.
+          {elapsed(latest.createdAt, now)} so far. You can leave this page while the build
+          continues.
+          {latest.lastOutputAt && latest.outputCharacters ? (
+            <span className="block">
+              Received {latest.outputCharacters.toLocaleString()} characters this pass · last update{" "}
+              {elapsed(latest.lastOutputAt, now)} ago
+            </span>
+          ) : null}
         </p>
       </section>
     );
@@ -334,6 +375,7 @@ export function DraftAtGlance({ projectId }: { projectId: string }) {
 
 const originStyles: Record<Origin, { dot: string; bar: string }> = {
   said: { dot: "bg-primary", bar: "bg-primary" },
+  review: { dot: "bg-amber-500", bar: "bg-amber-500" },
   deduced: { dot: "bg-primary/45", bar: "bg-primary/45" },
   invented: {
     dot: "border border-dashed border-muted-foreground bg-transparent",
@@ -398,7 +440,11 @@ function Origined({
           />
           {originLabels[origin]}
         </span>
-        {origin === "said" && quote && <q className="italic">{quote}</q>}
+        {quote && (
+          <span>
+            Matching author excerpt: <q className="italic">{quote}</q> · check surrounding details
+          </span>
+        )}
       </p>
     </div>
   );
@@ -424,7 +470,11 @@ function ProposalPanel({
   projectId,
   disabled,
   mode,
+  suggestions,
+  findingGroups,
 }: {
+  suggestions?: NonNullable<StoryDraft["editorial"]>["review"]["proposals"];
+  findingGroups?: FindingGroup[];
   projectId: string;
   disabled: boolean;
   mode: ProposalMode;
@@ -494,7 +544,11 @@ function ProposalPanel({
   return (
     <details className="rounded-md border border-border px-4 py-3">
       <summary className="cursor-pointer text-sm font-semibold">
-        {learning ? "Learn from the written pages" : "Change something fundamental"}
+        {learning
+          ? "Learn from the written pages"
+          : suggestions?.length || findingGroups?.length
+            ? "Explore Storymatic’s proposals or make a change"
+            : "Change something fundamental"}
         <span className="ml-2 font-normal text-muted-foreground">
           {learning
             ? "what the scenes in Manuscript show about the story"
@@ -512,6 +566,66 @@ function ProposalPanel({
               </p>
             ) : (
               <>
+                {suggestions?.map((idea, index) => (
+                  <div key={index} className="space-y-2 border-b border-border pb-3 text-sm">
+                    <p className="font-medium">{idea.change}</p>
+                    <p>{idea.reason}</p>
+                    <p className="text-muted-foreground">Trade-off — {idea.cost}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || disabled}
+                      onClick={() =>
+                        setText((current) => [current, idea.change].filter(Boolean).join("\n"))
+                      }
+                    >
+                      Add to my proposed change
+                    </Button>
+                  </div>
+                ))}
+                {findingGroups?.map((group, index) => (
+                  <div key={index} className="space-y-2 border-b border-border pb-3 text-sm">
+                    <p className="font-medium">{group.findings[0]}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busy || disabled}
+                      onClick={() =>
+                        setText((current) =>
+                          [current, group.findings[0]].filter(Boolean).join("\n"),
+                        )
+                      }
+                    >
+                      Add to my proposed change
+                    </Button>
+                    {group.findings.length > 1 && (
+                      <details>
+                        <summary className="cursor-pointer text-muted-foreground">
+                          {group.findings.length - 1} potentially related{" "}
+                          {group.findings.length === 2 ? "finding" : "findings"}
+                        </summary>
+                        {group.findings.slice(1).map((finding, relatedIndex) => (
+                          <div key={relatedIndex} className="mt-2 space-y-2">
+                            <p>{finding}</p>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={busy || disabled}
+                              onClick={() =>
+                                setText((current) => [current, finding].filter(Boolean).join("\n"))
+                              }
+                            >
+                              Add this finding
+                            </Button>
+                          </div>
+                        ))}
+                      </details>
+                    )}
+                  </div>
+                ))}
                 <label htmlFor="story-change" className="sr-only">
                   The change you want
                 </label>
@@ -551,6 +665,12 @@ function ProposalPanel({
               {learning ? proposal.text : `“${proposal.text}”`}
             </p>
             <p className="text-sm leading-relaxed">{proposal.impact.summary}</p>
+            {!!proposal.dependencies?.length && (
+              <details className="text-xs text-muted-foreground">
+                <summary>Connected material to check for continuity</summary>
+                {proposal.dependencies.join(" · ")}
+              </details>
+            )}
             {proposal.impact.impacts.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {learning
@@ -567,6 +687,17 @@ function ProposalPanel({
                       </span>
                       <span className="text-muted-foreground">{item.section}: </span>
                       {item.label}
+                      {item.placeAfter !== undefined &&
+                        (item.action === "move" || item.action === "add") && (
+                          <span className="block text-xs">
+                            Placement:{" "}
+                            {item.placeAfter === "^"
+                              ? "beginning"
+                              : item.placeAfter
+                                ? `after ${item.placeAfter}`
+                                : "end"}
+                          </span>
+                        )}
                       <span className="block pl-1 text-xs text-muted-foreground">{item.why}</span>
                     </>
                   );
@@ -722,8 +853,10 @@ function WhatChanged({
 
 /** Book: the complete draft, every element marked by origin. */
 export function StoryDraftView({ projectId }: { projectId: string }) {
+  const client = useQueryClient();
   const overview = useDraftOverview(projectId);
   const fetchVersion = useServerFn(getStoryDraftVersion);
+  const restoreVersion = useServerFn(restoreStoryDraftVersion);
   const complete = overview.data?.versions.filter((version) => version.status === "complete") ?? [];
   const [selected, setSelected] = useState<number | null>(null);
   const shown = selected ?? complete[0]?.version ?? null;
@@ -743,6 +876,26 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
   const [filter, setFilter] = useState<Origin | null>(null);
   const latest = overview.data?.versions[0];
   const now = useNow(latest?.status === "building");
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const pendingRestore = useRef<{ version: number; requestId: string } | null>(null);
+  const restore = useMutation({
+    mutationFn: (number: number) => {
+      const request =
+        pendingRestore.current?.version === number
+          ? pendingRestore.current
+          : { version: number, requestId: crypto.randomUUID() };
+      pendingRestore.current = request;
+      return restoreVersion({ data: { projectId, ...request } });
+    },
+    onSuccess: (restored) => {
+      pendingRestore.current = null;
+      setRestoreError(null);
+      setSelected(restored.version);
+    },
+    onError: (reason) =>
+      setRestoreError(reason instanceof Error ? reason.message : "Could not restore that version."),
+    onSettled: () => void client.invalidateQueries({ queryKey: ["story-draft", projectId] }),
+  });
 
   if (overview.isLoading)
     return (
@@ -778,6 +931,7 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
       </p>
     );
   const sceneCount = draft.structure.reduce((sum, unit) => sum + unit.scenes.length, 0);
+  const findingGroups = groupRelatedFindings(draft.work, draft.editorial?.review.violations ?? []);
 
   return (
     <FilterContext.Provider value={filter}>
@@ -805,15 +959,42 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
             {isBuilding(latest, now) && (
               <span role="status">Version {latest!.version} is being built…</span>
             )}
+            {shown !== complete[0]?.version && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={restore.isPending || latest?.status === "building"}
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `Restore version ${shown} as a new version? Later decisions will be excluded from future builds, but remain in your history.`,
+                    )
+                  )
+                    restore.mutate(shown);
+                }}
+              >
+                {restore.isPending ? "Restoring…" : "Restore this version"}
+              </Button>
+            )}
           </div>
+          {restoreError && (
+            <p role="alert" className="text-sm text-destructive">
+              {restoreError}
+            </p>
+          )}
           <h1 className="font-serif text-5xl leading-tight">{draft.title}</h1>
           <p className="max-w-3xl font-serif text-xl leading-relaxed">{draft.logline}</p>
           <p className="text-xs text-muted-foreground">
             Built from {meta.sourceEntries} {meta.sourceEntries === 1 ? "part" : "parts"} of your
-            words ({meta.sourceCharacters.toLocaleString()} characters, all read) ·{" "}
+            active words ({meta.sourceCharacters.toLocaleString()} characters, all read) ·{" "}
             {draft.characters.length} characters · {draft.threads.length} plots · {sceneCount}{" "}
             scenes
-            {meta.basedOnVersion ? ` · refined from version ${meta.basedOnVersion}` : ""}
+            {meta.restoredFromVersion
+              ? ` · restored from version ${meta.restoredFromVersion}`
+              : meta.basedOnVersion
+                ? ` · refined from version ${meta.basedOnVersion}`
+                : ""}
           </p>
           <div className="max-w-md">
             <ResolutionBar draft={draft} />
@@ -842,6 +1023,8 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
           <ProposalPanel
             key={`${mode}-${meta.version}`}
             mode={mode}
+            suggestions={draft.editorial?.review.proposals ?? []}
+            findingGroups={mode === "change" ? findingGroups : []}
             projectId={projectId}
             disabled={shown !== complete[0]?.version || isBuilding(latest, now)}
           />
@@ -851,11 +1034,134 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
           <WhatChanged from={basedOn} before={previous.data.draft} after={draft} />
         )}
 
+        {!!draft.editorial?.review.violations?.length && (
+          <aside role="status" className="space-y-2 rounded-md border border-amber-500 p-4 text-sm">
+            <p className="font-semibold">Editorial issues to review</p>
+            <p>
+              Storymatic completed its revision passes. These findings still need attention and may
+              include suggestions for you to judge.
+            </p>
+            <ul className="list-disc space-y-1 pl-5">
+              {findingGroups.map((group, index) => (
+                <li key={index}>
+                  {group.findings[0]}
+                  {group.findings.length > 1 && (
+                    <details>
+                      <summary className="cursor-pointer text-muted-foreground">
+                        {group.findings.length - 1} potentially related{" "}
+                        {group.findings.length === 2 ? "finding" : "findings"}
+                      </summary>
+                      <ul className="list-disc pl-5">
+                        {group.findings.slice(1).map((finding, relatedIndex) => (
+                          <li key={relatedIndex}>{finding}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </aside>
+        )}
+        {draft.work && <WorkReading key={meta.version} work={draft.work} />}
+        {draft.editorial && (
+          <details className="space-y-3 rounded-md border border-border p-4 text-sm">
+            <summary className="cursor-pointer font-semibold">
+              Ghostwriter’s reading{draft.editorial.revised ? " · revised after review" : ""}
+            </summary>
+            <p className="whitespace-pre-wrap">{draft.editorial.plan.interpretation}</p>
+            <p className="whitespace-pre-wrap">{draft.editorial.plan.dramaticStrategy}</p>
+            {draft.editorial.review.assessment?.map((a) => (
+              <p key={a.dimension}>
+                <strong className="capitalize">{a.dimension}</strong> — {a.finding}{" "}
+                <span className="text-muted-foreground">{a.evidence}</span>
+              </p>
+            ))}
+            {draft.editorial.review.nextPass && (
+              <p>
+                <strong>Suggested next pass</strong> — {draft.editorial.review.nextPass}
+              </p>
+            )}
+            {!!draft.editorial.findingChecks?.length && (
+              <details>
+                <summary className="cursor-pointer font-semibold">Earlier findings checked</summary>
+                <p className="text-muted-foreground">
+                  These are the editor model’s judgments; cited text does not prove the judgment.
+                </p>
+                <ul className="space-y-2 py-2">
+                  {draft.editorial.findingChecks.map((check, index) => (
+                    <li key={index}>
+                      <strong>{check.status}</strong> — {check.finding}
+                      <p>{check.explanation}</p>
+                      {(check.citations?.length
+                        ? check.citations
+                        : check.excerpt
+                          ? [{ entryId: check.entryId, excerpt: check.excerpt }]
+                          : []
+                      ).map((citation, citationIndex) => (
+                        <p key={citationIndex}>
+                          Evidence in {citation.entryId}: “{citation.excerpt}”
+                        </p>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+            {draft.editorial.leads?.map((lead) => (
+              <p key={lead.topic}>
+                Background for {lead.topic} —{" "}
+                <a className="underline" href={lead.url} target="_blank" rel="noreferrer">
+                  {lead.title}
+                </a>
+              </p>
+            ))}
+            {!!draft.editorial.unresolved?.length && (
+              <p>Topics still to check — {draft.editorial.unresolved.join(" · ")}</p>
+            )}
+            {draft.editorial.plan.boundaries.map((item, index) => (
+              <blockquote key={index} className="border-l-2 border-primary pl-3">
+                <p>
+                  {item.kind} — {item.rule}
+                </p>
+                <p className="italic">“{item.quote}”</p>
+              </blockquote>
+            ))}
+            {(
+              [
+                ["Working chronology", draft.editorial.plan.chronology],
+                ["Ideas considered during planning", draft.editorial.plan.inventions],
+                ["Details to verify", draft.editorial.review.research],
+              ] as const
+            ).map(
+              ([title, items]) =>
+                items.length > 0 && (
+                  <div key={title}>
+                    <p className="font-semibold">{title}</p>
+                    <ol className="list-decimal space-y-1 pl-5">
+                      {items.map((item, i) => (
+                        <li key={i}>{item}</li>
+                      ))}
+                    </ol>
+                  </div>
+                ),
+            )}
+          </details>
+        )}
+
         {draft.notes && (
           <aside className="rounded-md border-l-2 border-primary bg-accent/40 px-4 py-3">
             <p className="text-xs font-semibold">From Storymatic</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Attribution labels can differ from these notes. Check each label and its source
+              excerpt.
+            </p>
             <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{draft.notes}</p>
           </aside>
+        )}
+
+        {meta.format === "novel" && draft.work && (
+          <ManuscriptDraft projectId={projectId} version={meta.version} title={draft.title} />
         )}
 
         {draft.openQuestions.length > 0 && (
@@ -907,6 +1213,21 @@ export function StoryDraftView({ projectId }: { projectId: string }) {
                 <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">
                   {character.description}
                 </p>
+                {draft.work?.elements
+                  .filter((e) => e.kind === "character" && e.title === character.name)
+                  .map((e) => (
+                    <div key={e.id} className="mt-2 space-y-1 text-sm">
+                      <p>
+                        <strong>Desire</strong> — {e.desire}
+                      </p>
+                      <p>
+                        <strong>Fear</strong> — {e.fear}
+                      </p>
+                      <p>
+                        <strong>Contradiction</strong> — {e.contradiction}
+                      </p>
+                    </div>
+                  ))}
                 {character.arc && (
                   <p className="mt-2 text-sm leading-relaxed">
                     <span className="font-medium">Arc: </span>

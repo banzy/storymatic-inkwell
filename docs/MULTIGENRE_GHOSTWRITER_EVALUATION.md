@@ -1,0 +1,27 @@
+# Synthetic multi-genre evaluation
+
+Two original short premises were run through the complete Storymatic pipeline with the configured `claude-sonnet-5-6` model. They were a cozy mystery with no murder or supernatural events, and science fiction on a generation ship with a deliberately unresolved signal. HappyVille was not used.
+
+Both produced 24-unit story plans and completed an initial editorial review. The cozy draft contained 41 scenes. Its first review listed 11 issues. The science-fiction draft contained 30 scenes. Its first review listed 13 issues, and the second listed eight. Both correction passes produced revised candidates. The evaluation did not complete: Anthropic rejected subsequent requests because the account usage limit was reached. The local `.genre-cozy.local` and `.genre-scifi.local` folders contain private, resumable cached responses and reports. Each folder also contains its synthetic input as `input.txt` for an exact retry.
+
+The reviews raised the same attribution concern in both genres: elements labelled `said` combined a genuine author premise with invented details. Quote matching verifies that the quote occurs; it cannot establish that all details in the element were supplied by the author. The reviewer itself is a model, so these findings need human assessment. The issue is serious enough that users should review origin labels rather than treating them as proof.
+
+The science-fiction review also identified chronology and causality issues after revision. No independent literary or factual evaluation has yet been completed. No conclusion that either full pipeline completed successfully should be drawn from the presence of draft files.
+
+All 58 automated tests, typechecking, lint and production build passed during the run, with an existing separate uncommitted `src/lib/draft/build.server.ts` edit present. The worker now requeues a job if its version remains building after execution, rather than marking it done. Live calls were made through the diagnostic builder, not through the separately supervised worker. Production worker reliability remains a separate concern.
+
+## Resumed runs and attribution check
+
+After the account limit was raised, both saved Sonnet 5.6 runs completed the bounded pipeline. The final cozy result has 24 units and 41 scenes, with eight unresolved editorial findings. The science-fiction result has 24 units and 32 scenes, with five unresolved findings. The science-fiction signal is represented as never revealed. These are model-generated plans and self-review findings, not independent proof of literary quality or compliance.
+
+The saved responses were replayed locally through the newer attribution logic, with the synthetic premises explicitly identified as author input. The cozy result contains one item marked for attribution review, and the science-fiction result contains eight. Neither replay has a `said` item after conservative checking. This prevents a short matching quotation from certifying invented surrounding detail, at the cost of flagging accurate paraphrases and combinations of true facts. Matching text alone still cannot establish speaker intent or semantic support. Existing stored versions are not retroactively rewritten. Their origin labels predate this check and should be treated cautiously.
+
+A matching author excerpt may be shown on a review item without certifying the rest of the item. The replay did not call a model. Its outputs are stored alongside the private evaluation results as `replay-report.json` and `replay-version.json`. Both original evaluations used the mixed-transcript input mode, even though these synthetic premises were written as single-speaker inputs. The author-classified replay checks the deterministic attribution handling; it does not prove what the model would have produced under a different prompt.
+
+## Fresh author-classified runs
+
+Two fresh Sonnet 5.6 runs were started with `STORYMATIC_EVAL_AUTHOR_INPUT=1`, explicitly marking each synthetic premise as a single author's words. Each produced two drafts and two reviews before Anthropic returned an account usage-limit error at the final correction. The cozy candidate has 23 units and 29 scenes, with eight second-review findings. The science-fiction candidate has 24 units and 36 scenes, with five second-review findings. Neither run completed. Saved responses and exact synthetic inputs are in `.author-cozy.local` and `.author-scifi.local` for resumption. The model's reviews are opinions, not independently verified conclusions.
+
+The latest saved candidates were checked locally with `verifyOrigins` against their author-classified premises. Of the cozy candidate's one `said` claim, zero remained `said` and one was flagged for review. Of the science-fiction candidate's six claims, two remained `said` and four were flagged. The current check accepts separately matching complete sentence fragments, which reduces some false positives compared with requiring one whole concatenated passage. It remains conservative about paraphrases and cannot prove that matching words have the same meaning or constitute an approved decision. These figures are local checks of intermediate model outputs, not completed live pipeline results.
+
+Outstanding editorial findings are now also available in Book as proposed changes. An author may choose a finding, edit the suggested change and inspect its consequences before applying it. They are model suggestions, not automatically accepted facts or mandatory corrections.

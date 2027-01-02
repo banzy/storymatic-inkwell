@@ -19,12 +19,13 @@ export const unitLabels: Record<StoryFormat, string> = {
   series: "Episode",
 };
 
-export const origins = ["said", "deduced", "invented"] as const;
+export const origins = ["said", "deduced", "invented", "review"] as const;
 export type Origin = (typeof origins)[number];
 export const originLabels: Record<Origin, string> = {
   said: "You said it",
   deduced: "Deduced",
   invented: "Invented",
+  review: "Attribution needs review",
 };
 
 const text = (max: number) => z.string().trim().max(max);
@@ -101,20 +102,32 @@ export function draftCompletenessErrors(draft: WireDraft): string[] {
   const errors: string[] = [];
   for (const kind of ["premise", "ending", "main_plot"] as const) {
     const matches = draft.elements.filter((element) => element.kind === kind);
-    if (matches.length !== 1 || !matches[0]?.text.trim()) errors.push(`Missing or duplicated ${kind.replace("_", " ")}`);
+    if (matches.length !== 1 || !matches[0]?.text.trim())
+      errors.push(`Missing or duplicated ${kind.replace("_", " ")}`);
   }
   if (!draft.elements.some((e) => e.kind === "character" && e.title.trim() && e.text.trim()))
     errors.push("Missing central character");
   const units = draft.elements.filter((e) => e.kind === "unit");
   const keys = units.map((unit) => unit.title.trim().toLocaleLowerCase());
-  if (!units.length || units.some((unit) => !unit.title.trim() || !unit.text.trim()) || new Set(keys).size !== keys.length)
+  if (
+    !units.length ||
+    units.some((unit) => !unit.title.trim() || !unit.text.trim()) ||
+    new Set(keys).size !== keys.length
+  )
     errors.push("Missing, empty or duplicated story units");
   const seenUnits = new Set<string>();
   const seenScenes = new Set<string>();
   for (const scene of draft.scenes) {
     const unit = scene.unit.trim().toLocaleLowerCase();
     const sceneKey = `${unit}\u0000${scene.title.trim().toLocaleLowerCase()}`;
-    if (!keys.includes(unit) || !scene.title.trim() || !scene.summary.trim() || !scene.pov.trim() || !scene.knowledge.trim() || seenScenes.has(sceneKey))
+    if (
+      !keys.includes(unit) ||
+      !scene.title.trim() ||
+      !scene.summary.trim() ||
+      !scene.pov.trim() ||
+      !scene.knowledge.trim() ||
+      seenScenes.has(sceneKey)
+    )
       errors.push("Incomplete, duplicated or unplaced scene");
     seenUnits.add(unit);
     seenScenes.add(sceneKey);
@@ -196,6 +209,8 @@ type Scene = {
 };
 
 export type StoryDraft = {
+  work?: import("./work").Work;
+  editorial?: import("./ghostwriter.server").EditorialReport;
   title: string;
   logline: string;
   premise: Note;
@@ -337,31 +352,43 @@ export function normalizeForMatch(value: string) {
 type Sourced = { origin: Origin; quote: string };
 
 /**
- * "You said it" must be provable. A "said" element whose quote does not appear
- * verbatim in the author's words is downgraded to "deduced"; quotes are dropped
- * from anything not marked "said".
+ * A matching quotation alone does not establish surrounding details. A claimed
+ * author element is marked for review unless its substantive fields also occur
+ * verbatim. This conservative check does not prove meaning or approval.
  */
-export function verifyOrigins(draft: StoryDraft, authorWords: string): StoryDraft {
+export function claimsAreVerbatim(authorWords: string, claims: string[]) {
   const haystack = normalizeForMatch(authorWords);
-  const check = <T extends Sourced>(element: T): T => {
-    if (element.origin !== "said") return { ...element, quote: "" };
-    const quote = normalizeForMatch(element.quote.replace(/^["'“”‘’]+|["'“”‘’]+$/g, ""));
-    if (quote.length >= 3 && haystack.includes(quote)) return element;
-    return { ...element, origin: "deduced", quote: "" };
+  return claims
+    .filter((c) => c.trim())
+    .every((claim) => {
+      const fragments = claim.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [claim];
+      return fragments.every((fragment) => haystack.includes(normalizeForMatch(fragment)));
+    });
+}
+
+export function verifyOrigins(draft: StoryDraft, authorWords: string): StoryDraft {
+  const check = <T extends Sourced>(element: T, claims: string[]): T => {
+    const quote = element.quote.replace(/^["'“”‘’]+|["'“”‘’]+$/g, "");
+    const anchored = quote.length >= 3 && claimsAreVerbatim(authorWords, [quote]);
+    if (element.origin !== "said") return { ...element, quote: anchored ? element.quote : "" };
+    if (anchored && claimsAreVerbatim(authorWords, claims)) return element;
+    return { ...element, origin: "review", quote: anchored ? element.quote : "" };
   };
   return {
     ...draft,
-    premise: check(draft.premise),
-    ending: check(draft.ending),
-    themes: draft.themes.map(check),
-    characters: draft.characters.map(check),
-    relationships: draft.relationships.map(check),
-    world: draft.world.map(check),
-    threads: draft.threads.map(check),
-    secrets: draft.secrets.map(check),
-    structure: draft.structure.map((unit) => ({
-      ...check(unit),
-      scenes: unit.scenes.map(check),
+    premise: check(draft.premise, [draft.premise.text]),
+    ending: check(draft.ending, [draft.ending.text, ...draft.ending.alternatives]),
+    themes: draft.themes.map((e) => check(e, [e.text])),
+    characters: draft.characters.map((e) => check(e, [e.name, e.description, e.arc])),
+    relationships: draft.relationships.map((e) => check(e, [...e.between, e.description])),
+    world: draft.world.map((e) => check(e, [e.text])),
+    threads: draft.threads.map((e) => check(e, [e.description, e.resolution])),
+    secrets: draft.secrets.map((e) => check(e, [e.truth, ...e.knownBy, e.revealPlan])),
+    structure: draft.structure.map((e) => ({
+      ...check(e, [e.summary]),
+      scenes: e.scenes.map((s) =>
+        check(s, [s.summary, s.pov, ...s.characters, ...s.threads, s.knowledge]),
+      ),
     })),
   };
 }
@@ -370,7 +397,13 @@ export type Resolution = Record<Origin, number> & { total: number };
 
 /** How much of the draft comes from the author versus invention ("sharp" vs "blurry"). */
 export function resolution(elements: Sourced[]): Resolution {
-  const counts: Resolution = { said: 0, deduced: 0, invented: 0, total: elements.length };
+  const counts: Resolution = {
+    said: 0,
+    deduced: 0,
+    invented: 0,
+    review: 0,
+    total: elements.length,
+  };
   for (const element of elements) counts[element.origin] += 1;
   return counts;
 }
@@ -391,13 +424,28 @@ export function allElements(draft: StoryDraft): Sourced[] {
 }
 
 export type TalkEntry = {
+  attribution?: "author" | "mixed";
   id: string;
   projectId: string;
   text: string;
   createdAt: string;
 };
 
+/** Hashes bind each version to the exact author sources it used. */
+export type SourceManifest = {
+  included: Array<{ id: string; hash: string }>;
+  excludedIds: string[];
+};
+
 export type DraftVersion = {
+  sourceManifest?: SourceManifest;
+  restoredFromVersion?: number;
+  restoreRequestId?: string;
+  retryChange?: import("./change").ChangeProposal;
+  stage?: string;
+  stageStartedAt?: string;
+  outputCharacters?: number;
+  lastOutputAt?: string;
   id: string;
   projectId: string;
   version: number;
@@ -420,5 +468,9 @@ export type DraftVersion = {
 export const BUILD_TIMEOUT_MS = 20 * 60 * 1000;
 
 export function isStale(version: DraftVersion, now = Date.now()) {
-  return version.status === "building" && now - Date.parse(version.createdAt) > BUILD_TIMEOUT_MS;
+  return (
+    version.status === "building" &&
+    now - Date.parse(version.lastOutputAt ?? version.stageStartedAt ?? version.createdAt) >
+      BUILD_TIMEOUT_MS
+  );
 }

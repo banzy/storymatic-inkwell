@@ -5,13 +5,14 @@ import { z } from "zod";
  * ending). Storymatic first lists the consequences; only after the author approves does it
  * rebuild the draft, keeping what is compatible and reworking what breaks.
  */
-export const impactActions = ["rework", "remove", "add", "diverges"] as const;
+export const impactActions = ["rework", "remove", "add", "diverges", "move"] as const;
 export type ImpactAction = (typeof impactActions)[number];
 export const impactLabels: Record<ImpactAction, string> = {
   rework: "Rework",
   remove: "Remove",
   add: "Add",
   diverges: "Growth or mistake?",
+  move: "Move",
 };
 
 export const impactSchema = z
@@ -26,6 +27,7 @@ export const impactSchema = z
             label: z.string().trim().max(240),
             action: z.enum(impactActions),
             why: z.string().trim().max(800),
+            placeAfter: z.string().max(64).optional(),
           })
           .strict(),
       )
@@ -53,6 +55,7 @@ export const IMPACT_JSON_SCHEMA = {
           label: str,
           action: { type: "string", enum: impactActions },
           why: str,
+          placeAfter: str,
         },
       },
     },
@@ -76,4 +79,5 @@ export type ChangeProposal = {
   model: string;
   createdAt: string;
   impact: ChangeImpact;
+  dependencies?: string[];
 };

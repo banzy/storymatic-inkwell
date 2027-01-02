@@ -150,7 +150,7 @@ import { deleteTheme, getThemes, readThemes, saveTheme } from "@/lib/themes.func
 
 
 
-import { docToMarkdown } from "@/lib/prose";
+import { exportManuscript } from "@/lib/project-archive.functions";
 
 import {
   createChapter,
@@ -234,6 +234,7 @@ function Workspace() {
   const fetchProjects = useServerFn(listProjects);
   const fetchScene = useServerFn(getScene);
   const fetchRevisions = useServerFn(listRevisions);
+  const exportManuscriptFn = useServerFn(exportManuscript);
 
   const addChapterFn = useServerFn(createChapter);
   const addSceneFn = useServerFn(createScene);
@@ -989,28 +990,17 @@ function Workspace() {
         await chapterDeletedFn({ data: { chapterId, deleted } });
         if (deleted) toast.success("Chapter moved to trash. Show deleted scenes to restore it.");
       }),
-    exportProject: () => exportMarkdown(),
+    exportProject: () => void exportMarkdown(),
   };
 
-  const exportMarkdown = () => {
+  const exportMarkdown = async () => {
     const data = workspace.data;
     if (!data) return;
-    const lines: string[] = [`# ${data.project.title}`, ""];
-    for (const chapter of data.chapters) {
-      lines.push(`## ${chapter.title}`, "");
-      for (const row of data.scenes
-        .filter((s) => s.chapter_id === chapter.id && !s.deleted_at)
-        .sort((a, b) => a.position - b.position)) {
-        lines.push(`### ${row.title}`, "");
-        lines.push(
-          row.id === activeSceneId && editorRef.current
-            ? docToMarkdown(editorRef.current.getJSON())
-            : "_Open this scene to include its text in the export._",
-          "",
-        );
-      }
-    }
-    const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
+    if (!(await autosave.flush())) return;
+    let markdown: string;
+    try { markdown = await exportManuscriptFn({ data: { projectId } }); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Could not export the manuscript."); return; }
+    const blob = new Blob([markdown], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -1257,7 +1247,7 @@ function Workspace() {
   const wordCount = liveWordCount ?? scene.data?.word_count ?? 0;
 
   return (
-    <ProjectShell projectId={projectId} projectTitle={data.project.title} mode="manuscript" onExport={actions.exportProject} status={<SaveIndicator status={autosave.status} lastSavedAt={autosave.lastSavedAt} onRetry={autosave.retry} />}>
+    <ProjectShell projectId={projectId} projectTitle={data.project.title} mode="manuscript" onExport={actions.exportProject} beforeBackup={() => autosave.flush()} status={<SaveIndicator status={autosave.status} lastSavedAt={autosave.lastSavedAt} onRetry={autosave.retry} />}>
     <div className="flex min-h-0 flex-1 overflow-hidden bg-background">
       {sidebarOpen && !focusMode && (
         <OutlineSidebar

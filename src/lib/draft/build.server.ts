@@ -1,10 +1,12 @@
+import { authorEvidence } from "./attribution";
 import { activeModel, generateStructuredResponse } from "../engine/provider.server";
 import {
   allElements,
+  claimsAreVerbatim,
+  isStale,
   draftCompletenessErrors,
   ELEMENT_FIELD_GUIDE,
   resolution,
-  STORY_DRAFT_JSON_SCHEMA,
   toStoryDraft,
   unitLabels,
   wireDraftSchema,
@@ -13,8 +15,12 @@ import {
   type StoryDraft,
   type StoryFormat,
 } from "./model";
+import { research } from "./research.server";
+import { entries, targets, type Work } from "./work";
+import { structuralScope } from "./revision";
+import { ghostwrite } from "./ghostwriter.server";
 import type { ChangeProposal } from "./change";
-import { DraftConflict, DraftStore, type AuthorSource } from "./store.server";
+import { DraftConflict, DraftStore, sourceManifest, type AuthorSource } from "./store.server";
 
 export const DRAFT_PROMPT = `You are Storymatic, a ghostwriter. The author has a story in their head and has explained
 part of it in their own words. Your job is to turn that explanation into ONE COMPLETE first draft of the whole
@@ -22,11 +28,11 @@ story, at low resolution, so the author never starts from a blank page.
 
 Completeness comes first. Cover the story from beginning to end: premise, ending, characters with arcs,
 relationships, world, the main plot and subplots, secrets, and a full structure with a plan for every scene.
-Invent by default: fill every gap with the most plausible choice that fits what the author said and the
+Invent by default: fill every unintended gap with the most plausible choice that fits what the author said and the
 story's tone. Do not leave a section empty because the author did not mention it. Be bold and specific;
 a concrete wrong guess is more useful to the author than a vague placeholder.
 
-The author's words are fixed points. Everything they said must be honored exactly; you interpolate
+The author’s explicit decisions are fixed points. Separate suggestions from commitments; you interpolate
 between those points. When they contradict themselves or are unsure, choose a working version and keep the
 other possibility (for example as an ending alternative or an open question). Never silently drop it.
 
@@ -75,7 +81,8 @@ export function buildDraftInput(
 ) {
   const words = sources
     .map(
-      (source, index) => `--- Author, part ${index + 1} (${source.createdAt}) ---\n${source.text}`,
+      (source, index) =>
+        `--- Author, part ${index + 1} ---\n${source.attribution === "mixed" ? "[Mixed transcript. Only explicitly marked [author] blocks establish author statements. [editor] blocks are suggestions. Unlabelled content is unknown. Never infer approval.]\n" : ""}${source.text}`,
     )
     .join("\n\n");
   const parts = [
@@ -85,7 +92,7 @@ export function buildDraftInput(
   ];
   if (previous)
     parts.push(
-      `PREVIOUS DRAFT (the current version of the story). Build the new version from it: keep everything that still fits the author's words, especially elements the author said; refine and extend where the author has said more; change only what new words contradict or what no longer holds together. Re-mark origins against the author's words.\n${JSON.stringify(previous)}`,
+      `PREVIOUS DRAFT (the current version of the story). Build the new version from it: keep everything that still fits the author's words, especially elements the author said; refine and extend where the author has said more; change only what new words contradict or what no longer holds together. Re-mark origins against the author's words.\n${JSON.stringify(previous.work ?? { ...previous, editorial: undefined })}`,
     );
   if (change?.kind === "learned") {
     const approved = (change.approved ?? []).flatMap((i) => change.impact.impacts[i] ?? []);
@@ -101,30 +108,78 @@ export function buildDraftInput(
 
 export type DraftGenerator = (system: string, input: string) => Promise<unknown>;
 
-export const generateDraft: DraftGenerator = (system, input) =>
-  generateStructuredResponse({
-    system,
-    input,
-    schemaName: "storymatic_story_draft",
-    schema: STORY_DRAFT_JSON_SCHEMA,
-    maxTokens: 64000,
-    effort: "high",
-    timeoutMs: 15 * 60 * 1000,
-  });
-
 /** Upper bound on the author's words sent in one build (roughly a five-hour explanation is ~300k). */
 export const MAX_SOURCE_CHARACTERS = 1_200_000;
+
+export type BuildPayload = {
+  projectId: string;
+  format: StoryFormat;
+  sources: AuthorSource[];
+  previous: DraftVersion | null;
+  version: DraftVersion;
+  change: ChangeProposal | null;
+};
+
+/** Apply source-attribution safeguards before the editor reads a candidate. */
+export function guardWorkAttribution(
+  work: Work,
+  sources: AuthorSource[],
+  editableIds?: Set<string>,
+): Work {
+  const authorParts = sources.flatMap((source) =>
+    authorEvidence(source.text, source.attribution === "mixed"),
+  );
+  const authorWords = authorParts.join("\n\n");
+  for (const e of [...work.elements, ...work.scenes]) {
+    if (editableIds && !editableIds.has(e.id)) continue;
+    if (
+      e.origin === "said" &&
+      (e.quote.length < 3 || !authorParts.some((part) => part.includes(e.quote)))
+    )
+      e.origin = "review";
+    if (e.origin !== "said") {
+      if (
+        e.origin !== "review" ||
+        e.quote.length < 3 ||
+        !authorParts.some((part) => part.includes(e.quote))
+      )
+        e.quote = "";
+      continue;
+    }
+    const claims =
+      "kind" in e
+        ? [
+            e.text,
+            e.detail,
+            ...e.people,
+            ...(e.kind === "character" ? [e.title, e.desire, e.fear, e.contradiction] : []),
+          ]
+        : [
+            e.summary,
+            e.pov,
+            ...e.people,
+            ...e.threads,
+            e.knowledge,
+            e.when,
+            e.turn,
+            ...e.awareness.map((a) => a.evidence),
+          ];
+    if (!claimsAreVerbatim(authorWords, claims)) e.origin = "review";
+  }
+  return work;
+}
 
 export class DraftBuilder {
   constructor(
     readonly store: DraftStore,
-    readonly generate: DraftGenerator = generateDraft,
+    readonly generate?: DraftGenerator,
+    readonly request?: Parameters<typeof ghostwrite>[3],
   ) {}
 
   /** Records a new version and returns it at once; the build itself continues in the background. */
   async start(projectId: string, format: StoryFormat, changeId?: string, approved?: number[]) {
-    const { version, run } = await this.prepare(projectId, format, changeId, approved);
-    void run();
+    const { version, run } = await this.prepare(projectId, format, changeId, approved, true);
+    await this.store.enqueue(version.id, (run as unknown as { payload: BuildPayload }).payload);
     return version;
   }
 
@@ -140,9 +195,19 @@ export class DraftBuilder {
     format: StoryFormat,
     changeId?: string,
     approved?: number[],
+    durable = false,
   ) {
     await this.store.project(projectId);
     let change: ChangeProposal | null = null;
+    const last = await this.store.latestVersion(projectId);
+    const retry =
+      !changeId &&
+      last?.format === format &&
+      last?.retryChange &&
+      (last.status === "failed" || (last.status === "building" && isStale(last)))
+        ? last.retryChange
+        : null;
+    if (retry) change = retry;
     if (changeId) {
       change = await this.store.getChange(projectId, changeId);
       if (!change || change.status !== "proposed")
@@ -161,10 +226,20 @@ export class DraftBuilder {
         change = { ...change, approved: valid };
       }
     }
-    const sources = await this.store.authorSources(projectId);
+    const previous = await this.store.latestComplete(projectId);
+    if (change && previous?.version !== change.basedOnVersion)
+      throw new DraftConflict(
+        "The approved change belongs to an older draft. Review its consequences again.",
+      );
+    const { sources, excludedIds } = await this.store.activeSources(projectId, previous);
     // The change is the author's own decision: it is read as their words and saved with them.
-    if (change && change.kind !== "learned")
-      sources.push({ id: change.id, text: change.text, createdAt: new Date().toISOString() });
+    if (change && change.kind !== "learned" && !sources.some((source) => source.id === change.id))
+      sources.push({
+        id: change.id,
+        text: change.text,
+        createdAt: new Date().toISOString(),
+        attribution: "author",
+      });
     const characters = sources.reduce((sum, source) => sum + source.text.length, 0);
     if (!characters)
       throw new DraftConflict("Tell Storymatic about your story first, then build the draft.");
@@ -172,50 +247,130 @@ export class DraftBuilder {
       throw new DraftConflict(
         "Everything you've said together is longer than one draft build can read yet. Your words are saved.",
       );
-    const previous = await this.store.latestComplete(projectId);
     const version = await this.store.start({
       projectId,
       format,
       model: activeModel(),
       sourceCharacters: characters,
       sourceEntries: sources.length,
+      sourceManifest: sourceManifest(sources, excludedIds),
       basedOnVersion: previous?.version ?? null,
+      ...(change ? { retryChange: change } : {}),
+      ...(durable ? { queuedInput: { projectId, format, sources, previous, change } } : {}),
     });
-    if (change) {
+    if (change && !retry) {
       if (!(await this.store.settleChange(change.id, "applied", change.approved))) {
         await this.store.fail(version.id, "That change was already applied or discarded.");
         throw new DraftConflict("That change was already applied or discarded.");
       }
       if (change.kind !== "learned") await this.store.addTalk(projectId, change.id, change.text);
     }
-    const run = async () => {
-      try {
-        const raw = await this.generate(
-          DRAFT_PROMPT,
-          buildDraftInput(sources, format, previous?.draft ?? null, change),
-        );
-        const parsed = wireDraftSchema.safeParse(raw);
-        if (!parsed.success)
-          throw new Error("The draft came back incomplete. Your words are saved; build again.");
-        const problems = draftCompletenessErrors(parsed.data);
-        if (problems.length)
-          throw new Error(`The draft came back incomplete: ${problems.join("; ")}. Your words are saved; build again.`);
-        const authorWords = sources.map((source) => source.text).join("\n\n");
-        const typed = toStoryDraft(parsed.data);
-        const draft = verifyOrigins(typed, authorWords);
-        await this.store.complete(version.id, draft, {
-          claimed: resolution(allElements(typed)).said,
-          confirmed: resolution(allElements(draft)).said,
-        });
-      } catch (error) {
-        await this.store
-          .fail(
-            version.id,
-            error instanceof Error ? error.message : "The draft build did not finish.",
-          )
-          .catch(() => undefined);
-      }
-    };
+    const payload = { projectId, format, sources, previous, version, change };
+    const run = Object.assign(() => this.execute(payload), { payload });
     return { version, run };
+  }
+
+  async execute({ projectId, format, sources, previous, version, change }: BuildPayload) {
+    let interrupted = false;
+    let currentStage = "";
+    let claimedBeforeGuard: number | undefined;
+    try {
+      const prior = previous?.draft?.work;
+      const ids = prior && change && previous?.format === format ? targets(prior, change) : [];
+      const input =
+        buildDraftInput(sources, format, previous?.draft ?? null, change) +
+        (previous?.draft?.editorial
+          ? "\nPrevious author constraints. Retain unless explicitly superseded.\n" +
+            JSON.stringify(
+              previous.draft.editorial.plan.boundaries.filter((b) => b.kind !== "tentative"),
+            )
+          : "") +
+        (this.generate ? "" : await this.store.researchContext(projectId));
+      const { wire: raw, editorial } = this.generate
+        ? { wire: await this.generate(DRAFT_PROMPT, input), editorial: undefined }
+        : await ghostwrite(
+            DRAFT_PROMPT,
+            input,
+            sources.map((source) => source.text),
+            (options) =>
+              this.store.checkpoint(projectId, version.model, options, async () => {
+                try {
+                  const stage = currentStage;
+                  return await (this.request ?? generateStructuredResponse)({
+                    ...options,
+                    onOutput: (characters) => {
+                      void this.store
+                        .recordOutput(version.id, stage, characters)
+                        .catch(() => undefined);
+                    },
+                  });
+                } catch (error) {
+                  interrupted = true;
+                  throw error;
+                }
+              }),
+            (stage) => {
+              currentStage = stage;
+              return this.store.progress(version.id, stage);
+            },
+            prior,
+            ids,
+            previous?.draft?.editorial?.plan.boundaries,
+            process.env["STORYMATIC_PUBLIC_RESEARCH"] === "1" ? research : undefined,
+            change ?? undefined,
+            previous?.draft?.editorial?.review.violations ?? [],
+            (work) => {
+              claimedBeforeGuard = resolution(allElements(toStoryDraft(work))).said;
+              const oldIds = new Set(prior ? entries(prior).map((entry) => entry.id) : []);
+              const editable =
+                prior && change
+                  ? new Set([
+                      ...structuralScope(prior, change).update,
+                      ...entries(work)
+                        .filter((entry) => !oldIds.has(entry.id))
+                        .map((entry) => entry.id),
+                    ])
+                  : prior && ids.length
+                    ? new Set(ids)
+                    : undefined;
+              return guardWorkAttribution(work, sources, editable);
+            },
+          );
+      const work = raw as Work;
+      const claimed = editorial ? claimedBeforeGuard : undefined;
+      const parsed = editorial
+        ? { success: true as const, data: work }
+        : wireDraftSchema.safeParse(raw);
+      if (!parsed.success)
+        throw new Error("The draft came back incomplete. Your words are saved; build again.");
+      const problems = draftCompletenessErrors(parsed.data);
+      if (problems.length)
+        throw new Error(
+          `The draft came back incomplete: ${problems.join("; ")}. Your words are saved; build again.`,
+        );
+      const authorWords = sources
+        .flatMap((source) => authorEvidence(source.text, source.attribution === "mixed"))
+        .join("\n\n");
+      const typed = toStoryDraft(parsed.data);
+      const draft = verifyOrigins(typed, authorWords);
+      if (editorial) {
+        draft.editorial = editorial;
+        draft.work = work;
+      }
+      const saved = await this.store.complete(version.id, draft, {
+        claimed: claimed ?? resolution(allElements(typed)).said,
+        confirmed: resolution(allElements(draft)).said,
+      });
+      if (editorial && saved) await this.store.clearSteps(projectId).catch(() => undefined);
+    } catch (error) {
+      const failed = await this.store
+        .fail(
+          version.id,
+          error instanceof Error ? error.message : "The draft build did not finish.",
+        )
+        .catch(() => false);
+      if (failed && !interrupted && !this.generate)
+        await this.store.clearSteps(projectId).catch(() => undefined);
+    }
   }
 }
