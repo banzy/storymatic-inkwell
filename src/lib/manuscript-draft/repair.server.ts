@@ -22,6 +22,11 @@ export async function requestProseRepair(
   relatedFindingIndices: number[] = [],
 ) {
   if (direction.length > 2000) throw Error("The correction direction is too long.");
+  if (!Number.isInteger(findingIndex) || findingIndex < -1)
+    throw Error("Choose a valid finding or author request.");
+  const direct = findingIndex === -1;
+  if (direct && (!direction.trim() || relatedFindingIndices.length))
+    throw Error("An author request needs a direction and cannot include review findings.");
   if (
     relatedFindingIndices.length > 9 ||
     relatedFindingIndices.some(
@@ -58,7 +63,14 @@ export async function requestProseRepair(
       run.repair.status === "ready")
   )
     throw Error("Finish or dismiss the current proposed correction first.");
-  const finding = run.review?.findings[findingIndex];
+  const finding = direct
+    ? {
+        sceneIds: [sceneId],
+        concern: "Author-requested scene revision",
+        suggestion: direction,
+        excerpt: "",
+      }
+    : run.review?.findings[findingIndex];
   const index = run.scenes.findIndex((scene) => scene.sceneId === sceneId);
   if (!finding || !finding.sceneIds.includes(sceneId) || index < 0)
     throw Error("That finding does not identify this scene.");
@@ -80,6 +92,7 @@ export async function requestProseRepair(
     sceneId,
     findingIndex,
     direction,
+    ...(direct ? { source: "author" as const } : {}),
     finding,
     ...(relatedFindings.length
       ? {

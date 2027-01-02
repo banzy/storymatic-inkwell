@@ -137,6 +137,14 @@ test(
       let saved = (await listProseRuns(db, projectId))[0]!;
       assert.equal(saved.repair?.verification?.status, "uncertain");
       assert.equal(saved.repair?.verification?.quoteVerified, false);
+      assert.deepEqual(
+        saved.repair?.verification?.concernChecks?.map((check) => check.status),
+        ["uncertain", "uncertain"],
+      );
+      assert.match(
+        saved.repair?.verification?.concernChecks?.[0]?.explanation ?? "",
+        /did not assess/,
+      );
       await retryProseRepairCheck(db, projectId, runId, repairId);
       await processProseStep(
         db,
@@ -212,6 +220,53 @@ test(
       assert.equal(restoredRun.repair?.verification?.concernChecks?.length, 2);
       assert.ok(
         restoredRun.repair?.verification?.concernChecks?.every((check) => check.quoteVerified),
+      );
+      await retryProseRepairCheck(db, projectId, runId, repairId);
+      await processProseStep(
+        db,
+        async () => {
+          throw new Error("usage limit SECRET_INTERNAL_DETAIL");
+        },
+        run.model,
+      );
+      saved = (await listProseRuns(db, projectId))[0]!;
+      assert.equal(saved.repair?.verification?.status, "uncertain");
+      assert.match(saved.repair?.verification?.explanation ?? "", /usage limit/);
+      assert.doesNotMatch(saved.repair?.verification?.explanation ?? "", /SECRET_INTERNAL_DETAIL/);
+      assert.equal(saved.repair?.candidate?.text, texts[1]);
+      await db
+        .collection("story_prose_runs")
+        .updateOne(
+          { _id: runId as never },
+          { $set: { state: "queued", availableAt: new Date(), "repair.status": "queued" } },
+        );
+      await processProseStep(
+        db,
+        async () => ({
+          text: texts[1],
+          recap: "The gate remains locked.",
+          notes: "Choose a direction.",
+          needsDecision: true,
+        }),
+        run.model,
+      );
+      saved = (await listProseRuns(db, projectId))[0]!;
+      assert.equal(saved.repair?.status, "ready");
+      assert.deepEqual(
+        saved.repair?.verification?.concernChecks?.map((check) => check.status),
+        ["uncertain", "uncertain"],
+      );
+      assert.match(
+        saved.repair?.verification?.concernChecks?.[0]?.explanation ?? "",
+        /author decision/,
+      );
+      await assert.rejects(
+        () => retryProseRepairCheck(db, projectId, runId, repairId),
+        /cannot be checked/,
+      );
+      assert.deepEqual(
+        saved.repair?.verification?.concernChecks?.map((check) => check.status),
+        ["uncertain", "uncertain"],
       );
     } finally {
       await db.dropDatabase();

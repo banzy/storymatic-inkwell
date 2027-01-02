@@ -921,6 +921,8 @@ test(
         db,
         async ({ input }) => {
           assert.equal(JSON.parse(input).previousFindings[0].concern, finding.concern);
+          assert.equal(JSON.parse(input).recentCorrection.notes, "Kept the gate closed.");
+          assert.equal(JSON.parse(input).recentCorrection.sceneId, "second");
           assert.equal(
             JSON.parse(input).plans.find((item: { id: string }) => item.id === "second").summary,
             "The gate stays closed at noon.",

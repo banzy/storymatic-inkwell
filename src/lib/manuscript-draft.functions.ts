@@ -67,7 +67,7 @@ export const requestProseCorrection = createServerFn({ method: "POST" })
       .extend({
         id: z.string().uuid(),
         requestId: z.string().uuid(),
-        findingIndex: z.number().int().nonnegative().max(100000),
+        findingIndex: z.number().int().min(-1).max(100000),
         sceneId: z.string().min(1).max(64),
         direction: z.string().trim().max(2000).default(""),
         relatedFindingIndices: z

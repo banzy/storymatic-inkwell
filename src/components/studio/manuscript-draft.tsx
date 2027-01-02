@@ -126,6 +126,7 @@ export function ManuscriptDraft({
   const [minimum, setMinimum] = useState("");
   const [maximum, setMaximum] = useState("");
   const [correctionDirections, setCorrectionDirections] = useState<Record<string, string>>({});
+  const [directDirections, setDirectDirections] = useState<Record<string, string>>({});
   const [includeRelated, setIncludeRelated] = useState<Record<string, boolean>>({});
   const [selectedConcerns, setSelectedConcerns] = useState<Record<string, boolean>>({});
   const [planUpdates, setPlanUpdates] = useState<Record<string, boolean>>({});
@@ -753,7 +754,10 @@ export function ManuscriptDraft({
           )}
           {run.repair?.status === "ready" && run.repair.candidate && (
             <div className="space-y-2 rounded border border-border p-3">
-              <p className="font-medium">Proposed correction · {run.repair.sceneId}</p>
+              <p className="font-medium">
+                Proposed correction · {run.repair.sceneId}
+                {run.repair.source === "author" ? " · your request" : ""}
+              </p>
               {run.repair.candidate.needsDecision && (
                 <p role="status">Storymatic indicates that an author decision is still needed.</p>
               )}
@@ -1368,6 +1372,44 @@ export function ManuscriptDraft({
                   </p>
                 )}
                 <p className="mt-2 whitespace-pre-wrap leading-relaxed">{scene.text}</p>
+                {!run.adoption && run.state === "complete" && (
+                  <div className="space-y-2 rounded border border-border p-2">
+                    <label className="block">
+                      Request a change to this scene{" "}
+                      <Textarea
+                        maxLength={2000}
+                        value={directDirections[`${run._id}:${scene.sceneId}`] ?? ""}
+                        onChange={(event) =>
+                          setDirectDirections({
+                            ...directDirections,
+                            [`${run._id}:${scene.sceneId}`]: event.target.value,
+                          })
+                        }
+                        placeholder="Describe the change you want."
+                      />
+                    </label>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        propose.isPending ||
+                        run.repair?.status === "ready" ||
+                        !(directDirections[`${run._id}:${scene.sceneId}`] ?? "").trim()
+                      }
+                      onClick={() =>
+                        propose.mutate({
+                          id: run._id,
+                          findingIndex: -1,
+                          sceneId: scene.sceneId,
+                          direction: (directDirections[`${run._id}:${scene.sceneId}`] ?? "").trim(),
+                          relatedFindingIndices: [],
+                        })
+                      }
+                    >
+                      Propose my requested change
+                    </Button>
+                  </div>
+                )}
                 {scene.initial && (
                   <details>
                     <summary className="cursor-pointer">
