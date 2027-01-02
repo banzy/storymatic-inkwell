@@ -235,7 +235,7 @@ const correctionCheckSchema = z
       .array(
         z
           .object({
-            index: z.number().int().nonnegative(),
+            index: z.number().int().min(-1),
             status: z.enum(["addressed", "unresolved", "uncertain"]),
             explanation: z.string().trim().max(1200),
             citations: z
