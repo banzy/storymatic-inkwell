@@ -200,7 +200,8 @@ function remapper(projectId: string, importedId: string) {
     if (value instanceof ObjectId) return key === "_id" ? undefined : value;
     if (typeof value === "string") {
       // These identify entries inside the immutable story plan, not database records.
-      if (collection === "story_prose_runs" && key === "sceneId") return value;
+      if (collection === "story_prose_runs" && (key === "sceneId" || key === "sceneIds"))
+        return value;
       if (!insideDraft && idKey(key) && uuid.test(value)) {
         if (!ids.has(value)) ids.set(value, randomUUID());
         return ids.get(value);

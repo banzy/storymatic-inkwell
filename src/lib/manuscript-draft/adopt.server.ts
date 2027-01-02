@@ -32,6 +32,12 @@ export async function adoptWorkingManuscript(db: Db, projectId: string, runId: s
     run.scenes.some((scene) => !scene.text.trim())
   )
     throw Error("Only a complete working manuscript can be added.");
+  if (
+    run.repair?.status === "queued" ||
+    run.repair?.status === "verifying" ||
+    run.repair?.status === "ready"
+  )
+    throw Error("Apply or dismiss the proposed correction before adding the manuscript.");
   if (run.adoption?.status === "adopted") return run.adoption;
   if (!run.adoption) {
     const last = await db
